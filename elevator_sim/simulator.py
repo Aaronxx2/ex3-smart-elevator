@@ -27,14 +27,16 @@ class Frame:
     loads: list[int]
     doors: list[bool]
     waiting: list[int]          # people waiting per floor
+    waiting_by_car: list[list[int]]  # [floor][car] people waiting for that car
     states: list[str]           # "doors" | "up" | "down" | "busy" | "idle"
 
 
 @dataclass
 class Metrics:
     allocator: str
-    requests: int
-    delivered: int
+    requests: int               # requests in the input list
+    delivered: int              # wait/journey statistics are over these only
+    undelivered: int            # > 0 only if max_drain_time cut the run short
     avg_wait: float
     avg_journey: float
     p95_journey: float
@@ -44,6 +46,7 @@ class Metrics:
     floors_travelled: int
     end_time: int
     allocation_ms_avg: float
+    allocator_stats: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return dict(self.__dict__)
@@ -65,15 +68,25 @@ def _percentile(values: list[int], q: float) -> float:
     return float(s[k])
 
 
+class AllocationError(RuntimeError):
+    """An allocator answered with a car that does not exist."""
+
+
 class Simulator:
     def __init__(self, cfg: SimConfig, requests: list[Request], allocator: Allocator,
                  record_frames: bool = True):
         self.cfg = cfg
         self.building = Building.from_config(cfg)
         self.requests = sorted(requests, key=lambda r: (r.time, r.id))
+        seen: set[int] = set()
         for r in self.requests:
+            if r.time < 0:
+                raise ValueError(f"invalid request {r}: time must be >= 0")
             if not self.building.is_valid_request(r):
-                raise ValueError(f"invalid request {r}")
+                raise ValueError(f"invalid request {r}: floors must be distinct and inside the building")
+            if r.id in seen:
+                raise ValueError(f"duplicate request id {r.id}")
+            seen.add(r.id)
         self.allocator = allocator
         self.record_frames = record_frames
         self.passengers: list[Passenger] = []
@@ -83,12 +96,13 @@ class Simulator:
 
     def _frame(self, t: int) -> Frame:
         cars = self.building.elevators
-        waiting = [0] * self.building.floors
-        for e in cars:
+        by_car = [[0] * len(cars) for _ in range(self.building.floors)]
+        for k, e in enumerate(cars):
             for p in e.waiting:
-                waiting[p.src] += 1
+                by_car[p.src][k] += 1
         return Frame(t, [e.position for e in cars], [e.load for e in cars],
-                     [e.doors_open for e in cars], waiting, [e.status for e in cars])
+                     [e.doors_open for e in cars], [sum(row) for row in by_car], by_car,
+                     [e.status for e in cars])
 
     def run(self) -> SimulationResult:
         cars = self.building.elevators
@@ -99,13 +113,18 @@ class Simulator:
         if self.record_frames:
             self.frames.append(self._frame(-1))
         while True:
-            while i < len(self.requests) and self.requests[i].time == t:
+            while i < len(self.requests) and self.requests[i].time <= t:
                 r = self.requests[i]
                 start = _time.perf_counter()
                 decision = self.allocator.allocate(r, cars, t)
                 self._alloc_seconds += _time.perf_counter() - start
+                car = by_id.get(decision.elevator)
+                if car is None:
+                    raise AllocationError(f"allocator '{self.allocator.name}' chose car "
+                                          f"{decision.elevator!r} for request {r.id}; "
+                                          f"valid cars are {sorted(by_id)}")
                 p = Passenger.from_request(r)
-                by_id[decision.elevator].assign(p)
+                car.assign(p)
                 self.passengers.append(p)
                 i += 1
             for e in cars:
@@ -130,8 +149,9 @@ class Simulator:
         n = len(self.passengers)
         return Metrics(
             allocator=self.allocator.name,
-            requests=n,
+            requests=len(self.requests),
             delivered=len(done),
+            undelivered=len(self.requests) - len(done),
             avg_wait=round(sum(waits) / len(waits), 2) if waits else 0.0,
             avg_journey=round(sum(journeys) / len(journeys), 2) if journeys else 0.0,
             p95_journey=_percentile(journeys, 0.95),
@@ -141,6 +161,7 @@ class Simulator:
             floors_travelled=sum(e.floors_travelled for e in self.building.elevators),
             end_time=end_time,
             allocation_ms_avg=round(1000 * self._alloc_seconds / n, 3) if n else 0.0,
+            allocator_stats=self.allocator.stats(),
         )
 
 

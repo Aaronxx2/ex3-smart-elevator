@@ -36,6 +36,8 @@ class Request:
 
     @property
     def direction(self) -> int:
+        if self.dst == self.src:
+            return IDLE
         return UP if self.dst > self.src else DOWN
 
 
@@ -85,7 +87,7 @@ class Elevator:
         self.floor_travel_time = floor_travel_time
         self.stop_time = stop_time
         self.onboard: list[Passenger] = []
-        self.waiting: list[Passenger] = []   # allocated to this car, not yet picked up (ordered by id)
+        self.waiting: list[Passenger] = []   # allocated, not yet picked up; FIFO = allocation order
         self.floors_travelled = 0
         self.stops = 0
 
@@ -123,6 +125,8 @@ class Elevator:
 
     # ----------------------------------------------------------------- commands
     def assign(self, p: Passenger) -> None:
+        """Queue an allocated passenger. Boarding at a floor is FIFO in allocation
+        order (= call order), which is also the order sent to the ESP32."""
         p.elevator = self.id
         self.waiting.append(p)
 
