@@ -6,13 +6,19 @@ import typing
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
-# Shared with the ESP32 firmware (esp32/firmware/lib/allocator/allocator.h):
-# a config inside these bounds always produces messages the board accepts.
-MAX_FLOORS = 1000
-MAX_CARS = 16
-MAX_CAPACITY = 255
-MAX_PHASE_TICKS = 3600
-MAX_PREDICTION_TICKS = 1_000_000
+from . import protocol
+
+# Static bounds, shared with the ESP32 firmware (protocol.py mirrors allocator.h).
+# They guarantee that the *structure* of every message is accepted by the board.
+# They cannot bound the *traffic*: how many people are waiting depends on the
+# requests, so a snapshot can still exceed protocol.MAX_PASSENGERS at run time.
+# RemoteAllocator checks that before sending and decides such calls locally,
+# reported separately as "over_limit".
+MAX_FLOORS = protocol.MAX_FLOOR + 1
+MAX_CARS = protocol.MAX_CARS
+MAX_CAPACITY = protocol.MAX_CAPACITY
+MAX_PHASE_TICKS = protocol.MAX_PHASE_TICKS
+MAX_PREDICTION_TICKS = protocol.MAX_TICKS
 ALLOCATOR_CHOICES = ("round_robin", "nearest", "nearest_load", "eta_own", "eta", "remote")
 
 
@@ -155,6 +161,9 @@ class SimConfig:
             raise ConfigError(f"elevators.count must be in [1, {MAX_CARS}]")
         if not 1 <= e.capacity <= MAX_CAPACITY:
             raise ConfigError(f"elevators.capacity must be in [1, {MAX_CAPACITY}]")
+        if e.count * e.capacity > protocol.MAX_PASSENGERS:
+            raise ConfigError(f"elevators.count x elevators.capacity = {e.count * e.capacity} exceeds "
+                              f"{protocol.MAX_PASSENGERS}, the most people the ESP32 accepts per message")
         if not 1 <= e.floor_travel_time <= MAX_PHASE_TICKS:
             raise ConfigError(f"elevators.floor_travel_time must be in [1, {MAX_PHASE_TICKS}]")
         if not 0 <= e.stop_time <= MAX_PHASE_TICKS:

@@ -19,8 +19,34 @@ re-sorted by id: ids are not guaranteed to follow call order.
 from __future__ import annotations
 
 
+# Mirror of the limits in esp32/firmware/lib/allocator/allocator.h. The ESP
+# rejects any ALLOC beyond them with ERR.
+MAX_CARS = 16
+MAX_FLOOR = 999
+MAX_CAPACITY = 255
+MAX_PHASE_TICKS = 3600
+MAX_TICKS = 1_000_000
+MAX_PASSENGERS = 512          # people on board + waiting, all cars, per message
+MAX_LINE = 16384              # bytes, newline excluded
+
+
 class ProtocolError(RuntimeError):
     pass
+
+
+class SnapshotTooLarge(ProtocolError):
+    """The current building state does not fit in one ESP message."""
+
+
+def check_limits(elevators, line: str) -> None:
+    """Raise SnapshotTooLarge if the ESP would reject this snapshot. Only the
+    traffic-dependent limits can fail here; the static ones (cars, floors,
+    capacity, timings) are guaranteed by the config validation."""
+    people = sum(len(e.onboard) + len(e.waiting) for e in elevators)
+    if people > MAX_PASSENGERS:
+        raise SnapshotTooLarge(f"{people} passengers in the system, ESP limit is {MAX_PASSENGERS}")
+    if len(line) > MAX_LINE:
+        raise SnapshotTooLarge(f"message of {len(line)} bytes, ESP limit is {MAX_LINE}")
 
 
 def encode_alloc(request, elevators, floor_travel_time: int, stop_time: int,
@@ -43,4 +69,8 @@ def decode_assign(line: str) -> tuple[int, int, int]:
         raise ProtocolError("ESP error: " + " ".join(tok[1:]))
     if tok[0] != "ASSIGN" or len(tok) < 4:
         raise ProtocolError(f"unexpected reply: {line!r}")
-    return int(tok[1]), int(tok[2]), int(tok[3])
+    try:
+        return int(tok[1]), int(tok[2]), int(tok[3])
+    except ValueError:
+        # must stay a ProtocolError: RemoteAllocator only falls back on those
+        raise ProtocolError(f"non-integer field in reply: {line!r}") from None

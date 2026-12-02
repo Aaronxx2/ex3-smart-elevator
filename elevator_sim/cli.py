@@ -1,9 +1,12 @@
 """Command line entry point:  python -m elevator_sim <command> ...
 
   generate  --config C --out data/requests.csv
-  simulate  --config C --requests R [--allocator eta|nearest|round_robin|remote] --out O [--gui]
+  simulate  --config C --requests R [--allocator NAME] --out O [--gui]
   compare   --config C --requests R [--out-dir output] [--remote]
-  gui       --config C --requests R [--allocator eta]
+  gui       --config C --requests R [--allocator NAME]
+
+NAME is one of round_robin, nearest, nearest_load, eta_own, eta, remote
+(default: simulation.allocator in the JSON). Errors print "error: ..." and exit 2.
   ping      --config C                       (checks the ESP32 / emulator link)
 """
 from __future__ import annotations
@@ -59,6 +62,9 @@ def _print_metrics(m) -> None:
     if m.allocator_stats.get("fallbacks"):
         print(f"  WARNING: {m.allocator_stats['fallbacks']} call(s) were decided locally because "
               f"the ESP was unreachable or answered badly")
+    if m.allocator_stats.get("over_limit"):
+        print(f"  WARNING: {m.allocator_stats['over_limit']} call(s) were decided locally because the "
+              f"building held more people than one ESP message can carry")
     if m.allocator_stats.get("infeasible_decisions"):
         print("  WARNING: some costs hit max_prediction_ticks; increase it")
 

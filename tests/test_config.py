@@ -33,6 +33,7 @@ def test_initial_floors_default_to_lobby(cfg):
     ("building", {"floors": 5000}),
     ("elevators", {"capacity": True}),
     ("elevators", {"count": 17}),
+    ("elevators", {"count": 16, "capacity": 40}),   # 640 people > 512 per ESP message
     ("simulation", {"max_prediction_ticks": 0}),
     ("simulation", {"allocator": "magic"}),
     ("esp", {"port": -1}),

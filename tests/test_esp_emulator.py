@@ -17,7 +17,8 @@ import pytest
 from elevator_sim.allocators import RemoteAllocator, make_allocator
 from elevator_sim.generator import generate_requests
 from elevator_sim.model import Elevator, Passenger, Request
-from elevator_sim.protocol import ProtocolError, decode_assign, encode_alloc
+from elevator_sim.protocol import (MAX_PASSENGERS, ProtocolError, SnapshotTooLarge, check_limits,
+                                   decode_assign, encode_alloc)
 from elevator_sim.simulator import simulate
 from tests.conftest import make_cfg
 
@@ -254,7 +255,8 @@ class _FakeEsp:
         self.srv.close()
 
 
-@pytest.mark.parametrize("reply", ["ASSIGN {rid} 99 0 1", "ASSIGN 123456 0 0 1", "ERR boom", "garbage"])
+@pytest.mark.parametrize("reply", ["ASSIGN {rid} 99 0 1", "ASSIGN 123456 0 0 1", "ERR boom", "garbage",
+                                   "ASSIGN x 0 0", "ASSIGN {rid} 0.5 0", "ASSIGN", "éé"])
 def test_bad_esp_replies_are_detected(reply):
     fake = _FakeEsp(reply)
     try:
@@ -270,3 +272,52 @@ def test_bad_esp_replies_are_detected(reply):
         alloc.close()
     finally:
         fake.close()
+
+
+# ------------------------------------------- traffic beyond the ESP message size
+OVERLOAD = dict(building={"floors": 3}, elevators={"count": 2, "capacity": 200})
+
+
+def overload_requests(n=560):
+    """A burst far beyond what 2 cars can absorb at once: the number of people
+    in the system climbs above MAX_PASSENGERS (kept small: 3 floors, big cars)."""
+    return [Request(i, i // 140, 0, 1 + i % 2) for i in range(n)]
+
+
+def test_check_limits():
+    cars = [Elevator(0, 0, 4, 2, 8)]
+    for i in range(MAX_PASSENGERS):
+        cars[0].waiting.append(Passenger(i, 0, 0, 3))
+    check_limits(cars, "ALLOC")
+    cars[0].waiting.append(Passenger(999, 0, 0, 3))
+    with pytest.raises(SnapshotTooLarge):
+        check_limits(cars, "ALLOC")
+    with pytest.raises(SnapshotTooLarge):
+        check_limits([], "x" * 20000)
+
+
+def test_oversized_snapshots_are_decided_locally_and_counted_apart(emulator):
+    """Review 2, point 1: an overloaded building used to send messages the ESP
+    rejects (ERR too many passengers), mixed up with link failures."""
+    cfg = make_cfg(esp={"port": emulator}, **OVERLOAD)
+    reqs = overload_requests()
+    alloc = make_allocator("remote", cfg)
+    try:
+        res = simulate(cfg, reqs, alloc, record_frames=False)
+    finally:
+        alloc.close()
+    stats = alloc.stats()
+    assert stats["over_limit"] > 0 and stats["fallbacks"] == 0
+    assert stats["round_trips"] + stats["over_limit"] == len(reqs)
+    local = simulate(cfg, reqs, make_allocator("eta", cfg), record_frames=False)
+    assert res.metrics.total_journey == local.metrics.total_journey
+
+
+def test_oversized_snapshot_without_fallback_raises(emulator):
+    cfg = make_cfg(esp={"port": emulator, "fallback": False}, **OVERLOAD)
+    alloc = make_allocator("remote", cfg)
+    try:
+        with pytest.raises(SnapshotTooLarge):
+            simulate(cfg, overload_requests(), alloc, record_frames=False)
+    finally:
+        alloc.close()

@@ -158,8 +158,10 @@ class RemoteAllocator(Allocator):
       * every reply is checked (request id, existing car), a bad one counts as a failure;
       * if the ESP stays unreachable, the call is decided locally by the same
         algorithm (``fallback=True``) and the link is retried after
-        ``retry_interval_s`` seconds; with ``fallback=False`` the error is raised.
-    ``stats()`` reports round trips, reconnections and fallbacks.
+        ``retry_interval_s`` seconds; with ``fallback=False`` the error is raised;
+      * a snapshot the ESP would reject for its size (too many people in the
+        building) is not sent: it is decided locally and counted as ``over_limit``.
+    ``stats()`` reports round trips, reconnections, fallbacks and over_limit.
     """
     name = "remote"
 
@@ -177,6 +179,7 @@ class RemoteAllocator(Allocator):
         self.round_trips = 0
         self.reconnects = 0
         self.fallbacks = 0
+        self.over_limit = 0
         self.last_error = ""
 
     # -------------------------------------------------------------- transport
@@ -228,6 +231,7 @@ class RemoteAllocator(Allocator):
     def _remote_decision(self, request, elevators) -> Decision:
         msg = protocol.encode_alloc(request, elevators, self.floor_travel_time,
                                     self.stop_time, self.max_ticks)
+        protocol.check_limits(elevators, msg)
         rid, eid, cost = protocol.decode_assign(self.call(msg))
         if rid != request.id:
             self._drop()   # stale reply: resynchronise on a fresh connection
@@ -242,6 +246,12 @@ class RemoteAllocator(Allocator):
             return self._local.allocate(request, elevators, now)
         try:
             return self._remote_decision(request, elevators)
+        except protocol.SnapshotTooLarge as exc:
+            if self._local is None:
+                raise
+            self.last_error = str(exc)
+            self.over_limit += 1
+            return self._local.allocate(request, elevators, now)
         except (ConnectionError, protocol.ProtocolError) as exc:
             if self._local is None:
                 raise
@@ -253,7 +263,8 @@ class RemoteAllocator(Allocator):
 
     def stats(self) -> dict:
         return {"round_trips": self.round_trips, "reconnects": self.reconnects,
-                "fallbacks": self.fallbacks, "last_error": self.last_error}
+                "fallbacks": self.fallbacks, "over_limit": self.over_limit,
+                "last_error": self.last_error}
 
     def close(self):
         self._drop()
