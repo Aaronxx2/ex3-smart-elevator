@@ -11,8 +11,10 @@ ESP -> PC
     ERR <message>
 
 The ESP is stateless: every ALLOC carries a full snapshot of the cars, so a
-lost/duplicated message can never desynchronise the two sides. Passengers are
-sent sorted by id (the boarding order used by the elevator rules).
+lost/duplicated message can never desynchronise the two sides. For each car the
+passengers on board are sent first, then the waiting ones in FIFO (allocation)
+order, which is the boarding order used by ``Elevator``. They must NOT be
+re-sorted by id: ids are not guaranteed to follow call order.
 """
 from __future__ import annotations
 
@@ -26,8 +28,7 @@ def encode_alloc(request, elevators, floor_travel_time: int, stop_time: int,
     parts = ["ALLOC", request.id, request.src, request.dst, floor_travel_time, stop_time,
              max_ticks, len(elevators)]
     for e in elevators:
-        passengers = sorted([(p, 1) for p in e.onboard] + [(p, 0) for p in e.waiting],
-                            key=lambda x: x[0].id)
+        passengers = [(p, 1) for p in e.onboard] + [(p, 0) for p in e.waiting]
         parts += [e.id, e.floor, e.dir, e.moving_left, e.door_left, e.capacity, len(passengers)]
         for p, onboard in passengers:
             parts += [p.id, p.src, p.dst, onboard]

@@ -16,6 +16,18 @@ namespace elev {
 
 const int64_t INFEASIBLE = 1000000000000LL;
 
+// Input limits. Every ALLOC is validated against them before any computation,
+// so a malformed or hostile message can neither exhaust the ESP32 RAM (~300 KB)
+// nor keep the CPU busy for long: the worst case is bounded by MAX_TICKS.
+// The Python side (config.py) enforces the same bounds.
+const int32_t MAX_CARS = 16;
+const int32_t MAX_PASSENGERS = 512;       // total over all cars, per message
+const int32_t MAX_FLOOR = 999;
+const int32_t MAX_CAPACITY = 255;
+const int32_t MAX_PHASE_TICKS = 3600;     // floor_travel_time and stop_time
+const int64_t MAX_TICKS = 1000000;        // prediction horizon (max_ticks)
+const size_t MAX_LINE = 16384;            // bytes per message, '\n' excluded
+
 struct Passenger {
     int32_t id;
     int32_t src;
@@ -30,7 +42,7 @@ struct Car {
     int32_t moving_left;  // ticks to the next floor (0 = standing on `floor`)
     int32_t door_left;    // ticks until doors are closed (0 = closed)
     int32_t capacity;
-    std::vector<Passenger> passengers;  // sorted by id (boarding order)
+    std::vector<Passenger> passengers;  // on-board first, then waiting in FIFO (boarding) order
 };
 
 struct Params {

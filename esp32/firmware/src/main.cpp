@@ -48,12 +48,16 @@ void loop() {
     Serial.println("Simulator connected");
     String line;
     line.reserve(2048);
+    bool tooLong = false;  // current line exceeded elev::MAX_LINE: drop it, answer ERR
     while (client.connected()) {
         while (client.available()) {
             char ch = (char)client.read();
             if (ch == '\n') {
                 line.trim();
-                if (line.length() > 0) {
+                if (tooLong) {
+                    client.print("ERR line too long\n");
+                    tooLong = false;
+                } else if (line.length() > 0) {
                     digitalWrite(LED_PIN, HIGH);
                     uint32_t t0 = micros();
                     std::string reply = elev::handleLine(std::string(line.c_str()), FIRMWARE_ID);
@@ -65,8 +69,13 @@ void loop() {
                     Serial.printf("%s (%lu us)\n", reply.c_str(), (unsigned long)us);
                 }
                 line = "";
-            } else {
-                line += ch;
+            } else if (!tooLong) {
+                if (line.length() >= elev::MAX_LINE) {
+                    tooLong = true;
+                    line = "";
+                } else {
+                    line += ch;
+                }
             }
         }
         delay(1);

@@ -138,7 +138,18 @@ Decision allocate(const std::vector<Car>& cars, const Request& r, const Params& 
     return best;
 }
 
+namespace {
+
+bool inRange(int64_t v, int64_t lo, int64_t hi) { return v >= lo && v <= hi; }
+
+bool validTrip(int32_t src, int32_t dst) {
+    return inRange(src, 0, MAX_FLOOR) && inRange(dst, 0, MAX_FLOOR) && src != dst;
+}
+
+}  // namespace
+
 std::string handleLine(const std::string& line, const char* firmwareId) {
+    if (line.size() > MAX_LINE) return "ERR line too long";
     std::istringstream in(line);
     std::string cmd;
     if (!(in >> cmd)) return "ERR empty";
@@ -148,24 +159,47 @@ std::string handleLine(const std::string& line, const char* firmwareId) {
     Request r{};
     Params p{};
     int32_t n = 0;
-    if (!(in >> r.id >> r.src >> r.dst >> p.floor_travel_time >> p.stop_time >> p.max_ticks >> n) || n <= 0 ||
-        n > 64) {
+    if (!(in >> r.id >> r.src >> r.dst >> p.floor_travel_time >> p.stop_time >> p.max_ticks >> n)) {
         return "ERR bad header";
     }
+    if (!validTrip(r.src, r.dst)) return "ERR bad request floors";
+    if (!inRange(p.floor_travel_time, 1, MAX_PHASE_TICKS)) return "ERR floor_travel_time out of range";
+    if (!inRange(p.stop_time, 0, MAX_PHASE_TICKS)) return "ERR stop_time out of range";
+    if (!inRange(p.max_ticks, 1, MAX_TICKS)) return "ERR max_ticks out of range";
+    if (!inRange(n, 1, MAX_CARS)) return "ERR car count out of range";
+
     std::vector<Car> cars(n);
-    for (Car& c : cars) {
+    int32_t totalPassengers = 0;
+    for (size_t k = 0; k < cars.size(); ++k) {
+        Car& c = cars[k];
         int32_t np = 0;
-        if (!(in >> c.id >> c.floor >> c.dir >> c.moving_left >> c.door_left >> c.capacity >> np) || np < 0 ||
-            np > 10000) {
+        if (!(in >> c.id >> c.floor >> c.dir >> c.moving_left >> c.door_left >> c.capacity >> np)) {
             return "ERR bad car";
         }
-        c.passengers.resize(np);
-        for (Passenger& q : c.passengers) {
-            int onboard = 0;
-            if (!(in >> q.id >> q.src >> q.dst >> onboard)) return "ERR bad passenger";
-            q.onboard = onboard != 0;
+        for (size_t j = 0; j < k; ++j) {
+            if (cars[j].id == c.id) return "ERR duplicate car id";
         }
+        if (!inRange(c.floor, 0, MAX_FLOOR) || !inRange(c.dir, -1, 1) ||
+            !inRange(c.moving_left, 0, p.floor_travel_time) || !inRange(c.door_left, 0, p.stop_time) ||
+            !inRange(c.capacity, 1, MAX_CAPACITY) || (c.moving_left > 0 && c.dir == 0) ||
+            (c.moving_left > 0 && c.door_left > 0)) {
+            return "ERR car state out of range";
+        }
+        if (np < 0 || np > MAX_PASSENGERS - totalPassengers) return "ERR too many passengers";
+        totalPassengers += np;
+        c.passengers.resize(np);
+        int32_t onboard = 0;
+        for (Passenger& q : c.passengers) {
+            int flag = 0;
+            if (!(in >> q.id >> q.src >> q.dst >> flag)) return "ERR bad passenger";
+            if (!validTrip(q.src, q.dst) || (flag != 0 && flag != 1)) return "ERR passenger out of range";
+            q.onboard = flag == 1;
+            onboard += flag;
+        }
+        if (onboard > c.capacity) return "ERR car over capacity";
     }
+    std::string extra;
+    if (in >> extra) return "ERR trailing data";
     Decision d = allocate(cars, r, p);
     std::ostringstream out;
     out << "ASSIGN " << r.id << ' ' << d.elevator << ' ' << d.cost;

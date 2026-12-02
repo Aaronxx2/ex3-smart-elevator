@@ -48,10 +48,26 @@ static void serveClient(sock_t client, int latencyMs, bool quiet) {
     std::string buf;
     char chunk[4096];
     long handled = 0;
+    bool discarding = false;  // inside an over-long line: drop bytes until '\n'
     while (true) {
         int n = recv(client, chunk, sizeof(chunk), 0);
         if (n <= 0) break;
         buf.append(chunk, (size_t)n);
+        if (discarding) {
+            size_t nl = buf.find('\n');
+            if (nl == std::string::npos) {
+                buf.clear();
+                continue;
+            }
+            buf.erase(0, nl + 1);
+            discarding = false;
+        }
+        if (buf.find('\n') == std::string::npos && buf.size() > elev::MAX_LINE) {
+            buf.clear();
+            discarding = true;
+            if (!sendAll(client, "ERR line too long\n")) return;
+            continue;
+        }
         size_t pos;
         while ((pos = buf.find('\n')) != std::string::npos) {
             std::string line = buf.substr(0, pos);
@@ -112,6 +128,13 @@ int main(int argc, char** argv) {
     while (true) {
         sock_t client = accept(srv, nullptr, nullptr);
         if (!sockValid(client)) continue;
+#ifdef _WIN32
+        DWORD idleMs = 120000;  // drop a silent client so the next one can connect
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, (const char*)&idleMs, sizeof(idleMs));
+#else
+        timeval idle{120, 0};
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, (const char*)&idle, sizeof(idle));
+#endif
         std::printf("[esp] simulator connected\n");
         std::fflush(stdout);
         serveClient(client, latencyMs, quiet);
