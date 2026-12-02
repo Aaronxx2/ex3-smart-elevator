@@ -1,0 +1,24 @@
+name: tests
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements-dev.txt
+      - name: Build the ESP32 emulator (also compiles the firmware allocator library)
+        if: runner.os == 'Linux'
+        run: make -C esp32/emulator
+      - run: python -m pytest -q
+      - name: Smoke-run the CLI
+        run: |
+          python -m elevator_sim generate --out data/ci_requests.csv
+          python -m elevator_sim compare --requests data/ci_requests.csv --out-dir ci_output

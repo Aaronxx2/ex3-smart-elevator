@@ -1,2 +1,1 @@
-pytest>=7
-matplotlib>=3.5
+matplotlib>=3.5   # optional: comparison chart (python -m elevator_sim compare)

@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ex3-smart-elevator"
+version = "1.1.0"
+description = "Online destination-dispatch elevator allocation: simulator, ETA allocator, ESP32 link"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []            # the simulator itself only needs the standard library (+ tkinter for the GUI)
+
+[project.optional-dependencies]
+plot = ["matplotlib>=3.5"]   # comparison chart
+test = ["pytest>=7"]
+
+[project.scripts]
+elevator-sim = "elevator_sim.cli:main"
+
+[tool.setuptools]
+packages = ["elevator_sim"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

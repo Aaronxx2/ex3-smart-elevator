@@ -5,3 +5,8 @@ __pycache__/
 esp32/emulator/esp_emulator
 esp32/firmware/.pio/
 .vscode/
+esp32/firmware/src/wifi_secrets.h
+*.egg-info/
+build/
+ci_output/
+data/ci_requests.csv

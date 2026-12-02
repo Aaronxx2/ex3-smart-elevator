@@ -1,13 +1,11 @@
 import copy
-import sys
 from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+from elevator_sim.config import SimConfig
 
-from elevator_sim.config import SimConfig  # noqa: E402
+ROOT = Path(__file__).resolve().parents[1]
 
 BASE = {
     "name": "test",
