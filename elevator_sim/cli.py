@@ -13,8 +13,10 @@ import json
 import sys
 from pathlib import Path
 
-from .allocators import LOCAL_ALLOCATORS, make_allocator
-from .config import SimConfig
+from .allocators import ALLOCATOR_NAMES, LOCAL_ALLOCATORS, make_allocator
+from .config import ConfigError, SimConfig
+from .protocol import ProtocolError
+from .simulator import AllocationError
 from .generator import generate_requests
 from .io_formats import read_requests, write_output, write_requests
 from .simulator import simulate
@@ -49,6 +51,16 @@ def _print_metrics(m) -> None:
     print(f"  total journey (s)  : {m.total_journey}")
     print(f"  stops / floors     : {m.total_stops} / {m.floors_travelled}")
     print(f"  alloc time (ms/req): {m.allocation_ms_avg}")
+    if m.undelivered:
+        print(f"  WARNING: {m.undelivered} request(s) not delivered before max_drain_time; "
+              f"averages exclude them")
+    if m.allocator_stats:
+        print(f"  allocator stats    : {m.allocator_stats}")
+    if m.allocator_stats.get("fallbacks"):
+        print(f"  WARNING: {m.allocator_stats['fallbacks']} call(s) were decided locally because "
+              f"the ESP was unreachable or answered badly")
+    if m.allocator_stats.get("infeasible_decisions"):
+        print("  WARNING: some costs hit max_prediction_ticks; increase it")
 
 
 def cmd_generate(args) -> None:
@@ -80,6 +92,7 @@ def cmd_compare(args) -> None:
     cfg = _load(args)
     reqs = _requests(args, cfg)
     names = list(LOCAL_ALLOCATORS) + (["remote"] if args.remote else [])
+    cfg.esp.fallback = cfg.esp.fallback and not args.remote  # a comparison must not hide ESP failures
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     rows = []
@@ -111,7 +124,9 @@ def _plot(rows, path) -> None:
     for ax, key, title in zip(axes, ["avg_wait", "avg_journey", "p95_journey"],
                               ["Average wait (s)", "Average journey (s)", "95th pct journey (s)"]):
         vals = [r[key] for r in rows]
-        bars = ax.bar(names, vals, color=["#9aa5b1", "#7b8794", "#2f80ed", "#27ae60"][:len(names)])
+        colors = {"eta": "#2f80ed", "remote": "#27ae60", "eta_own": "#9cc3f5"}
+        bars = ax.bar(names, vals, color=[colors.get(n, "#9aa5b1") for n in names])
+        ax.tick_params(axis="x", labelrotation=30)
         ax.set_title(title)
         ax.spines[["top", "right"]].set_visible(False)
         for b, v in zip(bars, vals):
@@ -163,7 +178,7 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("simulate", help="run one allocator")
     common(p)
-    p.add_argument("--allocator", choices=list(LOCAL_ALLOCATORS) + ["remote"])
+    p.add_argument("--allocator", choices=ALLOCATOR_NAMES)
     p.add_argument("--out")
     p.add_argument("--gui", action="store_true")
     p.set_defaults(func=cmd_simulate)
@@ -176,7 +191,7 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("gui", help="simulate and open the animated view")
     common(p)
-    p.add_argument("--allocator", choices=list(LOCAL_ALLOCATORS) + ["remote"])
+    p.add_argument("--allocator", choices=ALLOCATOR_NAMES)
     p.set_defaults(func=cmd_gui)
 
     p = sub.add_parser("ping", help="check the link with the ESP32 / emulator")
@@ -184,7 +199,15 @@ def main(argv=None) -> int:
     p.set_defaults(func=cmd_ping)
 
     args = ap.parse_args(argv)
-    args.func(args)
+    try:
+        args.func(args)
+    except (ConfigError, ValueError, ProtocolError, AllocationError, OSError) as exc:
+        # OSError covers missing files and every network failure (ConnectionError...)
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 130
     return 0
 
 
