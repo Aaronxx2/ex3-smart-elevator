@@ -1,6 +1,6 @@
 # 6. Testing strategy
 
-Run everything with `python -m pytest`. There are 100 tests and they take about 7 s. GitHub Actions runs them on Linux and Windows for every push (`.github/workflows/tests.yml`).
+Run everything with `python -m pytest`. There are 109 tests and they take about 8 s. GitHub Actions runs them on Linux and Windows, with Python 3.10 and 3.13, for every push (`.github/workflows/tests.yml`).
 
 The tests form a pyramid: many fast unit tests at the bottom, then system
 tests, and software-in-the-loop tests against the ESP32 emulator at the top.
@@ -17,8 +17,8 @@ No test uses real hardware.
 | **System invariants** (every allocator) | Everybody delivered; each passenger boards and alights exactly once, at the right floors, in the allocated car; `call ≤ board < alight`; load ≤ capacity in every frame; positions inside the building; metrics consistent | `test_simulator.py` |
 | **Edge cases and regressions** | Empty list; src == dst; **negative time** (it used to drop every request silently); duplicate ids; non-chronological ids; many simultaneous calls; `undelivered` counted; allocator answering a non-existent car; determinism | `test_simulator.py` |
 | **Performance regression** | ETA has the lowest average journey of all 5 allocators, on 3 seeds | `test_simulator.py` |
-| **CLI** | `generate`, `simulate`, `compare` end to end; bad or missing config and unreachable ESP give `error: …` and exit code 2, with no traceback | `test_cli.py` |
-| **Software-in-the-loop** (ESP32 emulator, no hardware) | Builds the emulator from the *firmware's* C++ sources and runs whole simulations through TCP. It checks **identical decisions** to Python (3 seeds, plus non-chronological ids with full cars, which once diverged). 16 malformed or hostile messages each get `ERR` while the server stays responsive. An over-long line is rejected. The board is killed and restarted mid-run, and the run completes with identical results. An unreachable ESP and bad replies (wrong car, wrong request id, `ERR`, garbage) are detected and either fall back or raise | `test_esp_emulator.py` |
+| **CLI** | `generate`, `simulate`, `compare` end to end; bad or missing config, a requests CSV with a missing column or a non-integer value, and unreachable ESP give `error: …` and exit code 2, with no traceback | `test_cli.py` |
+| **Software-in-the-loop** (ESP32 emulator, no hardware) | Builds the emulator from the *firmware's* C++ sources and runs whole simulations through TCP. It checks **identical decisions** to Python (3 seeds, plus non-chronological ids with full cars, which once diverged). 16 malformed or hostile messages each get `ERR` while the server stays responsive. An over-long line is rejected. The board is killed and restarted mid-run, and the run completes with identical results. An unreachable ESP and bad replies (wrong car, wrong request id, `ERR`, non-integer fields, garbage) are detected and either fall back or raise. In an overloaded building (more than 512 people), oversized snapshots are not sent: they are decided locally and counted as `over_limit` | `test_esp_emulator.py` |
 
 Each regression test was checked to **fail on the old code** before the fix.
 For example, re-introducing the id-sorted protocol makes three tests fail.

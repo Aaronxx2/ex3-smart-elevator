@@ -12,7 +12,7 @@ from 0.
 | `building.floors` | int in [2, 1000] | 20 | Number of floors `N` (0 … N-1) |
 | `building.lobby_floor` | int | 0 | Main entrance, used for up/down-peak traffic |
 | `elevators.count` | int in [1, 16] | 4 | Number of cars `K` |
-| `elevators.capacity` | int in [1, 255] | 10 | Max people in a car |
+| `elevators.capacity` | int in [1, 255], and `count × capacity ≤ 512` | 10 | Max people in a car |
 | `elevators.floor_travel_time` | int in [1, 3600] | 2 | Seconds per floor (≈ 1.5 m/s with 3 m floors) |
 | `elevators.stop_time` | int in [0, 3600] | 8 | Seconds the doors stay open at a stop. A stop costs `stop_time + 1` ticks in total |
 | `elevators.initial_floors` | int[K] | all at lobby | Starting floor of each car |
@@ -37,8 +37,12 @@ from 0.
 **Validation is strict.** An unknown key (a typo), a wrong JSON type (for
 example `"20"` or `20.5` for an integer, or `true` for a number), a missing
 required key or an out-of-range value all raise `ConfigError` with the full
-path of the key. The upper bounds are the ESP32 message limits, so any valid
-config can run in `remote` mode.
+path of the key. The upper bounds are the ESP32 message limits, so every
+message a valid config produces is *structurally* accepted by the board.
+The config cannot bound the *traffic*. If more than 512 people are in the
+building at once, a snapshot is too large for one message. `RemoteAllocator`
+detects this before sending, decides that call locally, and reports it as
+`over_limit`, separately from link failures.
 
 The default profile models one compressed office day: a morning up-peak at
 10 calls/min (85 % from the lobby), a quieter mixed mid-day at 5/min, and an

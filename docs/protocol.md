@@ -48,6 +48,11 @@ not be re-sorted by id, because ids need not follow the call order.
 Any violation, or trailing data after the last field, gets an `ERR <reason>`
 reply, and the connection stays usable. Blank lines are ignored (keep-alive).
 
+The PC checks the two traffic-dependent limits (people in the building, line
+length) *before* sending (`protocol.check_limits`). A call over the limit is
+decided locally and counted as `over_limit`, rather than being sent and
+rejected. The static limits are guaranteed by the config validation.
+
 ## Why stateless?
 
 The ESP32 keeps no state between messages. Each `ALLOC` is self-contained, so:

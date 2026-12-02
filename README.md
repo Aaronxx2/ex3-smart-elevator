@@ -30,7 +30,7 @@ simplifications.
 | 6 | Simulation parameters (JSON) | [config/simulation.json](config/simulation.json), [docs/05_simulation_parameters.md](docs/05_simulation_parameters.md) |
 | 7 | Time-based requests + auto-generator | `elevator_sim/generator.py`, [data/requests.csv](data/requests.csv) |
 | 8 | Full simulation + GUI | `elevator_sim/simulator.py`, `elevator_sim/gui.py` |
-| 9 | Testing strategy | [docs/06_testing_strategy.md](docs/06_testing_strategy.md), `tests/` (100 tests, CI on Linux + Windows) |
+| 9 | Testing strategy | [docs/06_testing_strategy.md](docs/06_testing_strategy.md), `tests/` (109 tests, CI on Linux + Windows, Python 3.10 and 3.13) |
 | 10 | Output = request list + allocation + one line per stop | `output/allocation_eta.csv` (format below) |
 | 11 | Allocation on ESP32 over WiFi | `esp32/firmware/`, `esp32/emulator/`, [docs/protocol.md](docs/protocol.md) |
 | 12 | Conclusions | [docs/07_results.md](docs/07_results.md), [docs/experiments.md](docs/experiments.md) |
@@ -47,7 +47,7 @@ python -m elevator_sim generate              # config/simulation.json -> data/re
 python -m elevator_sim simulate              # ETA allocator -> output/allocation_eta.csv + metrics
 python -m elevator_sim compare               # all allocators + output/comparison.png
 python -m elevator_sim gui                   # animated replay (space = play/pause)
-python -m pytest                             # 100 tests
+python -m pytest                             # 109 tests
 python scripts/run_experiments.py            # 5 scenarios x 10 seeds -> docs/experiments.md
 ```
 
@@ -78,7 +78,8 @@ python -m elevator_sim compare --remote            # remote results == local eta
 If the ESP becomes unreachable during `simulate --allocator remote`, calls are
 retried on a new connection, then decided locally with the same algorithm. The
 number of fallbacks is printed (`esp.fallback` in the JSON; `compare --remote`
-never falls back). **Not verified yet:** compiling the Arduino firmware
+never falls back). Calls made while more than 512 people are in the building
+exceed one ESP message and are decided locally too, reported as `over_limit`. **Not verified yet:** compiling the Arduino firmware
 (PlatformIO is not installed here) and timing on a real board. The firmware
 reports `compute_us` in each reply for that measurement.
 

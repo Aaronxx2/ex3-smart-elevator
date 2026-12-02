@@ -57,12 +57,31 @@ predict(car):                           # replay of Elevator.step
 
 The skips make one prediction cost `O(F + S)` iterations, where F is the number
 of floors travelled and S the number of stops, times `O(P)` for the passenger
-scans. A call therefore costs `O(K · (F + S) · P)`. With 4 cars and 20 floors,
-the measured cost is **≈ 0.4 ms in Python** and **≈ 0.06 ms in C++ on the PC
-emulator**. It has **not been measured on an ESP32**, because no board was
-available. The firmware returns the computation time in every reply
-(`compute_us`), so it can be measured directly. The work is bounded on the
-board by the message limits (16 cars, 512 passengers) and by `max_ticks`.
+scans. A call therefore costs `O(K · (F + S) · P)`. The number of stops `S` itself
+grows with `P`, so the worst case is **quadratic in the number of passengers
+of a car**.
+
+Measured `compute_us` on the PC emulator (C++, `-O2`, median of 5):
+
+| Message | Size | Time |
+|---|---|---|
+| typical: 4 cars × 5 passengers, 20 floors | 312 B | 0.04 ms |
+| busy: 4 cars × 40 passengers, 20 floors | 1.9 KB | 0.45 ms |
+| 16 cars × 32 passengers, 20 floors | 6.5 KB | 0.57 ms |
+| 1 car of capacity 1, 511 passengers, 20 floors | 5.6 KB | 5.8 ms |
+| 16 cars of capacity 1, 32 passengers each, 1000 floors | 8.0 KB | 17 ms |
+| **worst case found:** 1 car of capacity 1, 511 passengers, 1000 floors | 7.0 KB | **193 ms** |
+
+In the simulations the average is ≈ 0.06 ms per call in C++ and ≈ 0.4 ms in
+Python. **Nothing has been measured on an ESP32**, because no board was
+available. A 240 MHz ESP32 is typically one to two orders of magnitude slower
+than a desktop CPU on this kind of code. Realistic loads should therefore stay
+in the millisecond range, but the pathological case could take seconds, which
+is more than the PC's 2 s timeout. In that case the PC decides the call locally
+(it is counted as a fallback). The firmware returns `compute_us` in every
+reply, so this can be measured directly once a board or Wokwi is available. A
+linear-time predictor, with one sweep over the passengers per floor instead of
+one per tick, would remove the quadratic term. It is left as future work.
 
 ## Why not something else?
 

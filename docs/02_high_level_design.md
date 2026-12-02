@@ -62,11 +62,19 @@ flowchart LR
      `compare --remote` disables the fallback, so a comparison cannot hide a
      failure.
 
+   * a snapshot too large for the board (more than 512 people in the building)
+     is not sent: it is decided locally and counted apart as `over_limit`.
+
    A test kills and restarts the emulator in the middle of a run: the
    simulation completes, reconnects, and keeps decisions identical to the local
    ones. The ESP32 validates every message against fixed limits (16 cars, 512
-   passengers, 16 KB per line, bounded prediction horizon), so a bad message
-   gets `ERR` and cannot exhaust RAM or block the board.
+   passengers, 16 KB per line, bounded prediction horizon). A malformed message
+   gets `ERR`, and memory use is bounded. **CPU time is bounded but not
+   small in the worst case.** A valid but pathological message (1 car of
+   capacity 1, 511 passengers, 1000 floors) takes 193 ms on the PC emulator,
+   which probably means seconds on an ESP32 (not measured). The PC would then
+   time out and decide locally. Realistic loads stay under 1 ms on the PC (see
+   [04_allocation_algorithm.md](04_allocation_algorithm.md)).
 4. **WiFi/TCP rather than BLE.** TCP gives reliable, ordered delivery and has
    no MTU limit (a snapshot can exceed the default 20-byte BLE MTU). It works
    from any language and also works in the Wokwi simulator through port

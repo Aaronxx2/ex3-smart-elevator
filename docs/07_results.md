@@ -64,7 +64,7 @@ records of delivered passengers; no run left anyone undelivered.
    the most predictable method.
 3. **The marginal-cost term matters.** The ablation `eta_own` uses the same
    exact predictor but ignores the delay imposed on people already assigned.
-   It gets the *shortest waits* (17 s vs 24 s), yet longer journeys (+5 to +15 %)
+   It gets the *shortest waits* (17 s vs 24 s), yet longer journeys (+7 to +15 %)
    and a much worse tail. Each newcomer grabs the fastest car and slows down
    everybody already in it. Counting that delay is exactly what the objective
    (total journey time) requires.
@@ -72,14 +72,16 @@ records of delivered passengers; no run left anyone undelivered.
    car nearby. In heavy traffic the textbook `nearest` piles calls onto the same
    cars and becomes worse than round robin. This is why the load-aware baseline
    was added: comparing only against `nearest` would overstate the benefit.
-5. **Grouping by destination works.** ETA makes the fewest stops (650 vs
-   700–731) for the same passengers. It does travel more floors than the
+5. **Grouping by destination works.** ETA makes the fewest stops for the same
+   passengers: 650, against 687–731 for the other allocators. It does travel more floors than the
    nearest-car rules: it sometimes sends a farther car that will deliver
    everybody sooner. If energy matters, floors travelled could be added to the
    cost with a weight.
 6. **Microcontroller port.** The C++ code makes bit-identical decisions to the
    Python code (software-in-the-loop tests). Each decision takes about 0.06 ms
-   on the PC emulator. **The run time on a real ESP32 has not been measured**,
+   on the PC emulator on average, and 193 ms in the worst valid message found
+   (see [04_allocation_algorithm.md](04_allocation_algorithm.md)).
+   **The run time on a real ESP32 has not been measured**,
    because no board was available. The firmware reports it in every reply (the
    `compute_us` field), so the measurement is a one-command job once a board
    or Wokwi is available. The firmware itself has not been compiled in this
