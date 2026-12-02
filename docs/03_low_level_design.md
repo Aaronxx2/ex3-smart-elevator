@@ -66,9 +66,12 @@ classDiagram
     class EtaInsertionAllocator {
         +marginal_cost(Elevator, Request) int
     }
+    class LoadAwareNearestCarAllocator
+    class EtaOwnJourneyAllocator
     class RemoteAllocator {
         +ping() str
         +call(line) str
+        +stats() dict
     }
     class Simulator {
         +run() SimulationResult
@@ -88,6 +91,8 @@ classDiagram
     Allocator <|-- NearestCarAllocator
     Allocator <|-- EtaInsertionAllocator
     Allocator <|-- RemoteAllocator
+    NearestCarAllocator <|-- LoadAwareNearestCarAllocator
+    EtaInsertionAllocator <|-- EtaOwnJourneyAllocator
     EtaInsertionAllocator ..> Predictor : uses
     Elevator ..> StopEvent : emits
 ```
@@ -104,7 +109,7 @@ classDiagram
 | Member | Meaning |
 |---|---|
 | `step(t) -> StopEvent or None` | Advance one tick. The rules are below. |
-| `assign(p)` | Add an allocated passenger to the waiting list (kept ordered by id). |
+| `assign(p)` | Append an allocated passenger to the waiting list. Boarding at a floor is FIFO in allocation (= call) order; ids play no role. |
 | `needs_stop()` | Someone must get out here, or an allocated passenger waits here and there is room. |
 | `choose_direction()` | SCAN: keep the direction while there are targets ahead; otherwise reverse; from rest, go to the nearest target (tie → up). |
 | `clone()` | Independent copy used for what-if predictions. |
@@ -121,22 +126,30 @@ classDiagram
 ### `elevator_sim.predictor`
 | Function | Returns |
 |---|---|
-| `predict_alight_sum(e, extra=None, max_ticks)` | Σ predicted drop-off ticks of `e`'s passengers (+ `extra`), relative to now. Exact. |
+| `predict(e, extra=None, max_ticks)` | `(Σ predicted drop-off ticks of e's passengers + extra, drop-off tick of extra)`, relative to now. Exact. |
+| `predict_alight_sum(e, extra=None, max_ticks)` | First element of `predict` |
 | `predict_alight_times(e)` | `{passenger_id: tick}`, used by the tests |
 
 ### `elevator_sim.allocators`
 | Class | `allocate()` returns the car minimising… |
 |---|---|
 | `RoundRobinAllocator` | nothing: cycles 0,1,…,K-1 (baseline) |
-| `NearestCarAllocator` | the distance to `src`, plus a penalty if the car goes the other way (baseline) |
+| `NearestCarAllocator` | the distance to `src`, plus a penalty if the car goes the other way (textbook baseline) |
+| `LoadAwareNearestCarAllocator` | the above, plus one stop per committed passenger, plus a penalty if the car is committed to capacity (strong baseline) |
+| `EtaOwnJourneyAllocator` | the newcomer's own predicted arrival (ablation) |
 | `EtaInsertionAllocator` | the **marginal total journey time** (our method) |
-| `RemoteAllocator(host, port)` | whatever the ESP32 answers |
+| `RemoteAllocator(host, port, timeout_s, retries, retry_interval_s, fallback)` | whatever the ESP32 answers, after validation; with retries and local fallback |
 | `make_allocator(name, cfg)` | factory |
 
 ### `elevator_sim.simulator`
 `simulate(cfg, requests, allocator, record_frames=True) -> SimulationResult`.
-The `Metrics` include `avg_wait`, `avg_journey`, `p95_journey`, `max_journey`,
-`total_journey`, `total_stops`, `floors_travelled` and `allocation_ms_avg`.
+It rejects requests with a negative time, a duplicate id or invalid floors
+(`ValueError`), and an allocator answer naming a car that does not exist
+(`AllocationError`). The `Metrics` include `requests` (input),
+`delivered`, `undelivered`, `avg_wait`, `avg_journey`, `p95_journey`,
+`max_journey`, `total_journey`, `total_stops`, `floors_travelled`,
+`allocation_ms_avg` and `allocator_stats`. The wait and journey statistics
+cover delivered passengers only, so `undelivered` is reported separately.
 
 ### `elevator_sim.generator`
 `generate_requests(cfg, seed=None) -> list[Request]`: a Poisson process per

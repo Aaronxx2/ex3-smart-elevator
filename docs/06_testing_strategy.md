@@ -1,27 +1,35 @@
 # 6. Testing strategy
 
-Run everything with `python -m pytest`. There are 45 tests and they take about 3 s.
+Run everything with `python -m pytest`. There are 100 tests and they take about 7 s. GitHub Actions runs them on Linux and Windows for every push (`.github/workflows/tests.yml`).
 
-The tests form a pyramid: many fast unit tests at the bottom, then a few system
-tests, and a hardware-in-the-loop test at the top.
+The tests form a pyramid: many fast unit tests at the bottom, then system
+tests, and software-in-the-loop tests against the ESP32 emulator at the top.
+No test uses real hardware.
 
 | Level | What is checked | File |
 |---|---|---|
-| **Configuration** | The default JSON loads; 10 kinds of invalid config are rejected | `test_config.py` |
+| **Configuration** | The default JSON loads; 25 kinds of invalid config (typos, wrong types, out-of-range values, bad JSON, missing file) raise `ConfigError` | `test_config.py` |
 | **Unit: elevator rules** | Exact tick timing of a trip, pickup-then-deliver, capacity, passing floors without stopping, SCAN order, direction tie-break, continuous position, independent clones | `test_elevator.py` |
 | **Unit: predictor** | *Exactness*: freeze random mid-simulation states, stop sending calls, and check that every predicted drop-off time equals the simulated one | `test_predictor_allocators.py` |
-| **Unit: allocators** | Marginal cost of an idle car = own journey; the car already on the floor is chosen; same-destination grouping; a full car is avoided; baselines behave as specified | `test_predictor_allocators.py` |
+| **Unit: allocators** | Marginal cost of an idle car = own journey; the car already on the floor is chosen; same-destination grouping; a full car is avoided; baselines behave as specified; the ablation `eta_own` differs from `eta` where expected | `test_predictor_allocators.py`, `test_simulator.py` |
 | **Generator** | Reproducible with a seed; valid floors; sorted; rate within ±3σ; up/down-peak mix | `test_generator_io.py` |
 | **I/O** | Request CSV round trip; output has one CALL per request, one STOP per stop, the same first columns as the input, and chronological order | `test_generator_io.py` |
 | **System invariants** (every allocator) | Everybody delivered; each passenger boards and alights exactly once, at the right floors, in the allocated car; `call ≤ board < alight`; load ≤ capacity in every frame; positions inside the building; metrics consistent | `test_simulator.py` |
-| **Edge cases** | Empty request list; invalid request (src == dst); many simultaneous calls; determinism | `test_simulator.py` |
-| **Performance regression** | ETA beats both baselines on the default scenario | `test_simulator.py` |
-| **Hardware-in-the-loop** | Builds the ESP32 emulator from the *firmware's* C++ sources, runs whole simulations through TCP, and checks **identical decisions** to Python (3 seeds); also PING and malformed messages → `ERR` | `test_esp_emulator.py` |
+| **Edge cases and regressions** | Empty list; src == dst; **negative time** (it used to drop every request silently); duplicate ids; non-chronological ids; many simultaneous calls; `undelivered` counted; allocator answering a non-existent car; determinism | `test_simulator.py` |
+| **Performance regression** | ETA has the lowest average journey of all 5 allocators, on 3 seeds | `test_simulator.py` |
+| **CLI** | `generate`, `simulate`, `compare` end to end; bad or missing config and unreachable ESP give `error: …` and exit code 2, with no traceback | `test_cli.py` |
+| **Software-in-the-loop** (ESP32 emulator, no hardware) | Builds the emulator from the *firmware's* C++ sources and runs whole simulations through TCP. It checks **identical decisions** to Python (3 seeds, plus non-chronological ids with full cars, which once diverged). 16 malformed or hostile messages each get `ERR` while the server stays responsive. An over-long line is rejected. The board is killed and restarted mid-run, and the run completes with identical results. An unreachable ESP and bad replies (wrong car, wrong request id, `ERR`, garbage) are detected and either fall back or raise | `test_esp_emulator.py` |
+
+Each regression test was checked to **fail on the old code** before the fix.
+For example, re-introducing the id-sorted protocol makes three tests fail.
 
 ## Not automated, checked by hand
 
 * The GUI: run `python -m elevator_sim gui` and check the animation against the
   CSV (a screenshot is in `docs/img/gui.png`).
 * The real ESP32 / Wokwi: `pio run`, then start Wokwi, then
-  `python -m elevator_sim ping`, then `compare --remote`. The protocol and the
-  allocation code are the ones already covered by the emulator test.
+  `python -m elevator_sim ping`, then `compare --remote`. **Not done yet:** the
+  Arduino transport (`main.cpp`) has never been compiled here, because
+  PlatformIO is not installed, and no timing on the board has been measured.
+  The allocation library and the protocol it uses are the ones covered by the
+  emulator tests.

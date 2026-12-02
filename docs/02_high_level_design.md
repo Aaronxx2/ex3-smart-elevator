@@ -31,7 +31,7 @@ flowchart LR
 | **Request generator** | Produce a reproducible, time-based call list from the traffic profile | `elevator_sim/generator.py` |
 | **Domain model** | `Request`, `Passenger`, `Elevator` (physics and control rules), `Building` | `elevator_sim/model.py` |
 | **Predictor** | Exact what-if replay of a car's future, used by the allocator | `elevator_sim/predictor.py` |
-| **Allocators** | Strategy interface plus 3 local methods and 1 remote proxy | `elevator_sim/allocators.py` |
+| **Allocators** | Strategy interface: 2 baselines, 1 strong baseline, our method and its ablation, plus 1 remote proxy | `elevator_sim/allocators.py` |
 | **Simulator** | Tick loop: allocate new calls, step the cars, record events and frames, compute metrics | `elevator_sim/simulator.py` |
 | **I/O** | CSV request list and CSV allocation output | `elevator_sim/io_formats.py` |
 | **GUI** | Animated replay with controls and live metrics | `elevator_sim/gui.py` |
@@ -51,9 +51,22 @@ flowchart LR
    the simulator *and* by the predictor, and it is ported line by line to C++.
    A test checks that the ESP32 code makes identical decisions.
 3. **Stateless microcontroller.** Every `ALLOC` message carries the full
-   snapshot of the cars, so the ESP32 holds no state that could drift. A lost
-   or duplicated message cannot desynchronise the two sides, and the board can
-   reboot at any time. The message is small (a few hundred bytes).
+   snapshot of the cars, so the ESP32 holds no state that could drift. This is
+   what makes the link robust, and `RemoteAllocator` uses it as follows:
+   * a failed exchange (timeout, reset, reboot) is retried on a fresh connection,
+     up to `esp.retries` times;
+   * every reply is checked: the request id must match and the car must exist;
+   * if the board stays unreachable, the call is decided locally by the same
+     algorithm and the link is retried after `esp.retry_interval_s`. The
+     counters `fallbacks` and `reconnects` are printed with the metrics.
+     `compare --remote` disables the fallback, so a comparison cannot hide a
+     failure.
+
+   A test kills and restarts the emulator in the middle of a run: the
+   simulation completes, reconnects, and keeps decisions identical to the local
+   ones. The ESP32 validates every message against fixed limits (16 cars, 512
+   passengers, 16 KB per line, bounded prediction horizon), so a bad message
+   gets `ERR` and cannot exhaust RAM or block the board.
 4. **WiFi/TCP rather than BLE.** TCP gives reliable, ordered delivery and has
    no MTU limit (a snapshot can exceed the default 20-byte BLE MTU). It works
    from any language and also works in the Wokwi simulator through port

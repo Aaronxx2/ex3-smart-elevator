@@ -1,17 +1,22 @@
 # Smart Elevator System: end-to-end design (Ex3)
 
 An online **destination-dispatch** allocation system for a building with several
-elevators. It includes a reproducible simulator, three allocation methods, an
+elevators. It includes a reproducible simulator, five allocation methods (ours, an ablation and three baselines), an
 animated GUI, and an **ESP32 implementation** of the allocator that talks to the
 simulator over WiFi (with a PC emulator and a Wokwi project for running it
 without a board).
 
 ![GUI](docs/img/gui.png)
 
-**Result:** the ETA marginal-cost allocator cuts the average call-to-arrival
-time by **28 %** compared with the classic "nearest car" rule (64 s vs 90 s),
-and by **45 %** in heavy traffic. The ESP32 code makes exactly the same
-decisions as the Python simulator. See [docs/07_results.md](docs/07_results.md).
+**Result:** over 5 scenarios × 10 seeds, the ETA marginal-cost allocator has
+the lowest average call-to-arrival time everywhere. It is **12–32 % better than
+a load-aware nearest-car baseline** (default scenario: 60.4 ± 2.1 s vs
+76.4 ± 4.7 s), with a 21–35 % shorter 95th percentile. An ablation shows that
+the "delay caused to others" term is responsible for part of the gain. The
+ESP32 C++ code makes exactly the same decisions as the Python simulator
+(software-in-the-loop, on a PC emulator: no board was available). See
+[docs/07_results.md](docs/07_results.md), which also lists the model
+simplifications.
 
 ## Assignment map
 
@@ -25,26 +30,31 @@ decisions as the Python simulator. See [docs/07_results.md](docs/07_results.md).
 | 6 | Simulation parameters (JSON) | [config/simulation.json](config/simulation.json), [docs/05_simulation_parameters.md](docs/05_simulation_parameters.md) |
 | 7 | Time-based requests + auto-generator | `elevator_sim/generator.py`, [data/requests.csv](data/requests.csv) |
 | 8 | Full simulation + GUI | `elevator_sim/simulator.py`, `elevator_sim/gui.py` |
-| 9 | Testing strategy | [docs/06_testing_strategy.md](docs/06_testing_strategy.md), `tests/` (45 tests) |
+| 9 | Testing strategy | [docs/06_testing_strategy.md](docs/06_testing_strategy.md), `tests/` (100 tests, CI on Linux + Windows) |
 | 10 | Output = request list + allocation + one line per stop | `output/allocation_eta.csv` (format below) |
 | 11 | Allocation on ESP32 over WiFi | `esp32/firmware/`, `esp32/emulator/`, [docs/protocol.md](docs/protocol.md) |
-| 12 | Conclusions | [docs/07_results.md](docs/07_results.md) |
+| 12 | Conclusions | [docs/07_results.md](docs/07_results.md), [docs/experiments.md](docs/experiments.md) |
 
 ## Quick start
 
-Requirements: Python ≥ 3.10 (tkinter is included), plus
-`pip install -r requirements.txt` (pytest, matplotlib).
+Requirements: Python ≥ 3.10 (tkinter is included). The simulator only needs
+the standard library. `pip install -r requirements-dev.txt` adds matplotlib
+(for the chart) and pytest, and `pip install -e .[plot,test]` does the same
+through `pyproject.toml`.
 
 ```powershell
 python -m elevator_sim generate              # config/simulation.json -> data/requests.csv
 python -m elevator_sim simulate              # ETA allocator -> output/allocation_eta.csv + metrics
 python -m elevator_sim compare               # all allocators + output/comparison.png
 python -m elevator_sim gui                   # animated replay (space = play/pause)
-python -m pytest                             # 45 tests
+python -m pytest                             # 100 tests
+python scripts/run_experiments.py            # 5 scenarios x 10 seeds -> docs/experiments.md
 ```
 
-Options: `--config`, `--requests`, `--allocator {eta,nearest,round_robin,remote}`,
-`--out`, `--gui`, `--host`, `--port`.
+Options: `--config`, `--requests`,
+`--allocator {round_robin,nearest,nearest_load,eta_own,eta,remote}`, `--out`,
+`--gui`, `--host`, `--port`. An error (bad config, unreachable ESP…) prints
+`error: …` and exits with code 2.
 
 ## ESP32 part
 
@@ -55,7 +65,7 @@ and runs in three ways:
 |---|---|
 | **PC emulator** (no board needed) | `powershell -File esp32/emulator/build.ps1`, then `esp32/emulator/esp_emulator.exe --port 5000` |
 | **Wokwi** (simulated ESP32) | VS Code + PlatformIO + the Wokwi extension: `cd esp32/firmware; pio run`, then *Wokwi: Start Simulator* (`wokwi.toml` forwards localhost:5000) |
-| **Real ESP32** | Put your WiFi in `esp32/firmware/src/wifi_config.h`, run `pio run -t upload`, and set `esp.host` to the IP printed on the serial monitor |
+| **Real ESP32** | Copy `esp32/firmware/src/wifi_secrets.example.h` to `wifi_secrets.h` (git-ignored) and fill in your WiFi, run `pio run -t upload`, and set `esp.host` to the IP printed on the serial monitor |
 
 Then, from the PC:
 
@@ -64,6 +74,13 @@ python -m elevator_sim ping                        # PONG esp32-elevator-allocat
 python -m elevator_sim simulate --allocator remote # every call is decided by the ESP32
 python -m elevator_sim compare --remote            # remote results == local eta results
 ```
+
+If the ESP becomes unreachable during `simulate --allocator remote`, calls are
+retried on a new connection, then decided locally with the same algorithm. The
+number of fallbacks is printed (`esp.fallback` in the JSON; `compare --remote`
+never falls back). **Not verified yet:** compiling the Arduino firmware
+(PlatformIO is not installed here) and timing on a real board. The firmware
+reports `compute_us` in each reply for that measurement.
 
 ## File formats
 
@@ -91,7 +108,8 @@ elevator_sim/ config, model, predictor, allocators, simulator, generator,
               io_formats, protocol, gui, cli
 esp32/        firmware/ (PlatformIO + Wokwi), emulator/ (g++ build)
 docs/         design documents, results, images
-scripts/      run_experiments.py         - sensitivity study
-tests/        pytest suite
+scripts/      run_experiments.py         - sensitivity study (mean ± sd over seeds)
+tests/        pytest suite (unit, system, CLI, software-in-the-loop)
+.github/      CI workflow
 output/       simulation outputs (regenerated)
 ```

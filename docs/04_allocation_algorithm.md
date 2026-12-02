@@ -58,16 +58,20 @@ predict(car):                           # replay of Elevator.step
 The skips make one prediction cost `O(F + S)` iterations, where F is the number
 of floors travelled and S the number of stops, times `O(P)` for the passenger
 scans. A call therefore costs `O(K · (F + S) · P)`. With 4 cars and 20 floors,
-this is **≈ 0.4 ms in Python** and **≈ 0.06 ms in C++ on the PC**. It remains
-well under a millisecond on an ESP32 at 240 MHz, compared with the ~1 s a
-human takes to walk to a car.
+the measured cost is **≈ 0.4 ms in Python** and **≈ 0.06 ms in C++ on the PC
+emulator**. It has **not been measured on an ESP32**, because no board was
+available. The firmware returns the computation time in every reply
+(`compute_us`), so it can be measured directly. The work is bounded on the
+board by the message limits (16 cars, 512 passengers) and by `max_ticks`.
 
 ## Why not something else?
 
 | Method | Problem |
 |---|---|
 | Round robin | Ignores positions: high waiting time. |
-| Nearest car (classic up/down) | Greedy on distance only. It ignores the passengers already in the car, overloads one car, and produces long tails (p95 / max). |
+| Nearest car (textbook) | Greedy on distance only. It ignores load, overloads one car, and produces long tails (p95 / max). |
+| Load-aware nearest car | Better, but it estimates the cost of other passengers with a rule of thumb (one stop each). |
+| ETA, own journey only (`eta_own`) | Same predictor, but it ignores the delay imposed on others. It gets the shortest waits but longer journeys (ablation in [07_results.md](07_results.md)). |
 | Exact MILP / dial-a-ride | NP-hard and offline (needs future calls). Not suitable for a microcontroller. |
 | Reinforcement learning | Needs training data and a model; it is opaque and hard to run on an ESP32. |
 | **ETA insertion (ours)** | Online, exact local model, deterministic, tiny memory, easy to port to C++. |

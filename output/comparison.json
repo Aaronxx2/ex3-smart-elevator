@@ -3,6 +3,7 @@
     "allocator": "round_robin",
     "requests": 519,
     "delivered": 519,
+    "undelivered": 0,
     "avg_wait": 43.24,
     "avg_journey": 94.57,
     "p95_journey": 178.0,
@@ -11,12 +12,14 @@
     "total_stops": 698,
     "floors_travelled": 3922,
     "end_time": 3711,
-    "allocation_ms_avg": 0.0
+    "allocation_ms_avg": 0.0,
+    "allocator_stats": {}
   },
   {
     "allocator": "nearest",
     "requests": 519,
     "delivered": 519,
+    "undelivered": 0,
     "avg_wait": 34.39,
     "avg_journey": 89.87,
     "p95_journey": 207.0,
@@ -25,12 +28,46 @@
     "total_stops": 708,
     "floors_travelled": 3404,
     "end_time": 3716,
-    "allocation_ms_avg": 0.002
+    "allocation_ms_avg": 0.002,
+    "allocator_stats": {}
+  },
+  {
+    "allocator": "nearest_load",
+    "requests": 519,
+    "delivered": 519,
+    "undelivered": 0,
+    "avg_wait": 30.05,
+    "avg_journey": 81.81,
+    "p95_journey": 184.0,
+    "max_journey": 284,
+    "total_journey": 42460,
+    "total_stops": 731,
+    "floors_travelled": 3500,
+    "end_time": 3681,
+    "allocation_ms_avg": 0.003,
+    "allocator_stats": {}
+  },
+  {
+    "allocator": "eta_own",
+    "requests": 519,
+    "delivered": 519,
+    "undelivered": 0,
+    "avg_wait": 17.05,
+    "avg_journey": 69.55,
+    "p95_journey": 149.0,
+    "max_journey": 244,
+    "total_journey": 36096,
+    "total_stops": 687,
+    "floors_travelled": 3082,
+    "end_time": 3673,
+    "allocation_ms_avg": 0.211,
+    "allocator_stats": {}
   },
   {
     "allocator": "eta",
     "requests": 519,
     "delivered": 519,
+    "undelivered": 0,
     "avg_wait": 24.18,
     "avg_journey": 64.2,
     "p95_journey": 121.0,
@@ -39,6 +76,7 @@
     "total_stops": 650,
     "floors_travelled": 3819,
     "end_time": 3661,
-    "allocation_ms_avg": 0.387
+    "allocation_ms_avg": 0.329,
+    "allocator_stats": {}
   }
 ]
