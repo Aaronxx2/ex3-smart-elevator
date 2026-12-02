@@ -1,0 +1,34 @@
+{
+  "name": "office-tower-morning-to-evening",
+  "time_unit": "second",
+  "building": {
+    "floors": 20,
+    "lobby_floor": 0
+  },
+  "elevators": {
+    "count": 4,
+    "capacity": 10,
+    "floor_travel_time": 2,
+    "stop_time": 8,
+    "initial_floors": [0, 0, 0, 0]
+  },
+  "traffic": {
+    "seed": 42,
+    "duration": 3600,
+    "periods": [
+      {"name": "morning up-peak", "start": 0,    "end": 1200, "rate_per_minute": 10, "mix": {"up": 0.85, "down": 0.05, "inter": 0.10}},
+      {"name": "mid-day",         "start": 1200, "end": 2400, "rate_per_minute": 5,  "mix": {"up": 0.35, "down": 0.35, "inter": 0.30}},
+      {"name": "evening down-peak","start": 2400, "end": 3600, "rate_per_minute": 10, "mix": {"up": 0.05, "down": 0.85, "inter": 0.10}}
+    ]
+  },
+  "simulation": {
+    "allocator": "eta",
+    "max_drain_time": 3600,
+    "max_prediction_ticks": 100000
+  },
+  "esp": {
+    "host": "127.0.0.1",
+    "port": 5000,
+    "timeout_s": 2.0
+  }
+}

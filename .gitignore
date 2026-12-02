@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+*.exe
+esp32/emulator/esp_emulator
+esp32/firmware/.pio/
+.vscode/

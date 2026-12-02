@@ -1,0 +1,44 @@
+[
+  {
+    "allocator": "round_robin",
+    "requests": 519,
+    "delivered": 519,
+    "avg_wait": 43.24,
+    "avg_journey": 94.57,
+    "p95_journey": 178.0,
+    "max_journey": 254,
+    "total_journey": 49080,
+    "total_stops": 698,
+    "floors_travelled": 3922,
+    "end_time": 3711,
+    "allocation_ms_avg": 0.0
+  },
+  {
+    "allocator": "nearest",
+    "requests": 519,
+    "delivered": 519,
+    "avg_wait": 34.39,
+    "avg_journey": 89.87,
+    "p95_journey": 207.0,
+    "max_journey": 375,
+    "total_journey": 46641,
+    "total_stops": 708,
+    "floors_travelled": 3404,
+    "end_time": 3716,
+    "allocation_ms_avg": 0.002
+  },
+  {
+    "allocator": "eta",
+    "requests": 519,
+    "delivered": 519,
+    "avg_wait": 24.18,
+    "avg_journey": 64.2,
+    "p95_journey": 121.0,
+    "max_journey": 171,
+    "total_journey": 33321,
+    "total_stops": 650,
+    "floors_travelled": 3819,
+    "end_time": 3661,
+    "allocation_ms_avg": 0.387
+  }
+]
