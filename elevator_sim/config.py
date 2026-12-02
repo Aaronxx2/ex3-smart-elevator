@@ -2,8 +2,18 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+import typing
+from dataclasses import dataclass, field, fields
 from pathlib import Path
+
+# Shared with the ESP32 firmware (esp32/firmware/lib/allocator/allocator.h):
+# a config inside these bounds always produces messages the board accepts.
+MAX_FLOORS = 1000
+MAX_CARS = 16
+MAX_CAPACITY = 255
+MAX_PHASE_TICKS = 3600
+MAX_PREDICTION_TICKS = 1_000_000
+ALLOCATOR_CHOICES = ("round_robin", "nearest", "nearest_load", "eta_own", "eta", "remote")
 
 
 class ConfigError(ValueError):
@@ -64,6 +74,9 @@ class EspConfig:
     host: str = "127.0.0.1"
     port: int = 5000
     timeout_s: float = 2.0
+    retries: int = 2                 # extra attempts (new connection each) per call
+    retry_interval_s: float = 5.0    # after a failure, decide locally for this long
+    fallback: bool = True            # decide locally when the ESP is unreachable
 
 
 @dataclass
@@ -78,32 +91,42 @@ class SimConfig:
     # ------------------------------------------------------------------ loading
     @staticmethod
     def from_dict(data: dict) -> "SimConfig":
-        b = data.get("building", {})
-        e = data.get("elevators", {})
-        tr = data.get("traffic", {})
-        s = data.get("simulation", {})
-        esp = data.get("esp", {})
-        periods = [
-            TrafficPeriod(
-                start=int(p["start"]),
-                end=int(p["end"]),
-                rate_per_minute=float(p["rate_per_minute"]),
-                mix=TrafficMix(**p.get("mix", {})),
-                name=p.get("name", ""),
-            )
-            for p in tr.get("periods", [])
-        ]
+        """Build and validate a config. Every problem (unknown key, wrong type,
+        value out of range) raises ConfigError naming the offending key."""
+        _expect_dict(data, "<root>")
+        _check_keys(data, {"name", "time_unit", "building", "elevators", "traffic", "simulation",
+                           "esp"}, "<root>")
+        tr = _expect_dict(data.get("traffic", {}), "traffic")
+        _check_keys(tr, {"seed", "duration", "periods"}, "traffic")
+        periods_raw = tr.get("periods", [])
+        if not isinstance(periods_raw, list):
+            raise ConfigError("traffic.periods must be a list")
+        periods = []
+        for i, raw in enumerate(periods_raw):
+            where = f"traffic.periods[{i}]"
+            _expect_dict(raw, where)
+            _check_keys(raw, {"name", "start", "end", "rate_per_minute", "mix"}, where)
+            for key in ("start", "end", "rate_per_minute"):
+                if key not in raw:
+                    raise ConfigError(f"{where}.{key} is required")
+            periods.append(TrafficPeriod(
+                start=_typed(raw["start"], int, f"{where}.start"),
+                end=_typed(raw["end"], int, f"{where}.end"),
+                rate_per_minute=_typed(raw["rate_per_minute"], float, f"{where}.rate_per_minute"),
+                mix=_build(TrafficMix, raw.get("mix", {}), f"{where}.mix"),
+                name=_typed(raw.get("name", ""), str, f"{where}.name"),
+            ))
         cfg = SimConfig(
-            name=data.get("name", "default"),
-            building=BuildingConfig(**b),
-            elevators=ElevatorsConfig(**e),
+            name=_typed(data.get("name", "default"), str, "name"),
+            building=_build(BuildingConfig, data.get("building", {}), "building"),
+            elevators=_build(ElevatorsConfig, data.get("elevators", {}), "elevators"),
             traffic=TrafficConfig(
-                seed=int(tr.get("seed", 42)),
-                duration=int(tr.get("duration", 3600)),
+                seed=_typed(tr.get("seed", 42), int, "traffic.seed"),
+                duration=_typed(tr.get("duration", 3600), int, "traffic.duration"),
                 periods=periods,
             ),
-            simulation=SimulationSettings(**s),
-            esp=EspConfig(**esp),
+            simulation=_build(SimulationSettings, data.get("simulation", {}), "simulation"),
+            esp=_build(EspConfig, data.get("esp", {}), "esp"),
         )
         if not cfg.elevators.initial_floors:
             cfg.elevators.initial_floors = [cfg.building.lobby_floor] * cfg.elevators.count
@@ -112,24 +135,30 @@ class SimConfig:
 
     @staticmethod
     def load(path: str | Path) -> "SimConfig":
-        with open(path, encoding="utf-8") as fh:
-            return SimConfig.from_dict(json.load(fh))
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except FileNotFoundError:
+            raise ConfigError(f"config file not found: {path}") from None
+        except json.JSONDecodeError as exc:
+            raise ConfigError(f"{path} is not valid JSON: {exc}") from None
+        return SimConfig.from_dict(data)
 
     # --------------------------------------------------------------- validation
     def validate(self) -> None:
-        b, e, tr = self.building, self.elevators, self.traffic
-        if b.floors < 2:
-            raise ConfigError("building.floors must be >= 2")
+        b, e, tr, sim, esp = self.building, self.elevators, self.traffic, self.simulation, self.esp
+        if not 2 <= b.floors <= MAX_FLOORS:
+            raise ConfigError(f"building.floors must be in [2, {MAX_FLOORS}]")
         if not 0 <= b.lobby_floor < b.floors:
             raise ConfigError("building.lobby_floor must be inside the building")
-        if e.count < 1:
-            raise ConfigError("elevators.count must be >= 1")
-        if e.capacity < 1:
-            raise ConfigError("elevators.capacity must be >= 1")
-        if e.floor_travel_time < 1:
-            raise ConfigError("elevators.floor_travel_time must be >= 1")
-        if e.stop_time < 0:
-            raise ConfigError("elevators.stop_time must be >= 0")
+        if not 1 <= e.count <= MAX_CARS:
+            raise ConfigError(f"elevators.count must be in [1, {MAX_CARS}]")
+        if not 1 <= e.capacity <= MAX_CAPACITY:
+            raise ConfigError(f"elevators.capacity must be in [1, {MAX_CAPACITY}]")
+        if not 1 <= e.floor_travel_time <= MAX_PHASE_TICKS:
+            raise ConfigError(f"elevators.floor_travel_time must be in [1, {MAX_PHASE_TICKS}]")
+        if not 0 <= e.stop_time <= MAX_PHASE_TICKS:
+            raise ConfigError(f"elevators.stop_time must be in [0, {MAX_PHASE_TICKS}]")
         if len(e.initial_floors) != e.count:
             raise ConfigError("elevators.initial_floors must have one entry per elevator")
         if any(not 0 <= f < b.floors for f in e.initial_floors):
@@ -145,5 +174,68 @@ class SimConfig:
                 raise ConfigError(f"traffic period '{p.name}' has an invalid mix")
             if b.floors < 3 and p.mix.inter > 0:
                 raise ConfigError("inter-floor traffic needs at least 3 floors")
-        if self.simulation.max_drain_time < 0:
+        if sim.allocator not in ALLOCATOR_CHOICES:
+            raise ConfigError(f"simulation.allocator must be one of {list(ALLOCATOR_CHOICES)}")
+        if sim.max_drain_time < 0:
             raise ConfigError("simulation.max_drain_time must be >= 0")
+        # The predictor must be able to see a car empty itself; a tiny horizon
+        # silently turns every cost into INFEASIBLE (all calls -> car 0).
+        min_horizon = 4 * b.floors * (e.floor_travel_time + e.stop_time + 1)
+        if not min(min_horizon, MAX_PREDICTION_TICKS) <= sim.max_prediction_ticks <= MAX_PREDICTION_TICKS:
+            raise ConfigError(f"simulation.max_prediction_ticks must be in "
+                              f"[{min(min_horizon, MAX_PREDICTION_TICKS)}, {MAX_PREDICTION_TICKS}] "
+                              f"for this building")
+        if not esp.host:
+            raise ConfigError("esp.host must not be empty")
+        if not 1 <= esp.port <= 65535:
+            raise ConfigError("esp.port must be in [1, 65535]")
+        if esp.timeout_s <= 0 or esp.retry_interval_s < 0:
+            raise ConfigError("esp.timeout_s must be > 0 and esp.retry_interval_s >= 0")
+        if not 0 <= esp.retries <= 10:
+            raise ConfigError("esp.retries must be in [0, 10]")
+
+
+# ---------------------------------------------------------------- helpers
+def _expect_dict(value, where: str) -> dict:
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where} must be a JSON object")
+    return value
+
+
+def _check_keys(data: dict, allowed: set[str], where: str) -> None:
+    unknown = sorted(set(data) - allowed)
+    if unknown:
+        raise ConfigError(f"unknown key(s) in {where}: {unknown} (allowed: {sorted(allowed)})")
+
+
+def _typed(value, expected, where: str):
+    """Strict JSON typing: no bool-as-int, no float-as-int, no numeric strings."""
+    if expected is bool:
+        ok = isinstance(value, bool)
+    elif expected is int:
+        ok = isinstance(value, int) and not isinstance(value, bool)
+    elif expected is float:
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool)
+        value = float(value) if ok else value
+    elif expected is str:
+        ok = isinstance(value, str)
+    elif typing.get_origin(expected) is list:
+        (item,) = typing.get_args(expected)
+        ok = isinstance(value, list)
+        if ok:
+            value = [_typed(v, item, f"{where}[{i}]") for i, v in enumerate(value)]
+    else:  # pragma: no cover - programming error
+        raise TypeError(expected)
+    if not ok:
+        name = getattr(expected, "__name__", str(expected))
+        raise ConfigError(f"{where} must be of type {name}, got {value!r}")
+    return value
+
+
+def _build(cls, raw, where: str):
+    """Instantiate a flat config dataclass from a JSON object, strictly typed."""
+    _expect_dict(raw, where)
+    hints = typing.get_type_hints(cls)
+    _check_keys(raw, {f.name for f in fields(cls)}, where)
+    kwargs = {k: _typed(v, hints[k], f"{where}.{k}") for k, v in raw.items()}
+    return cls(**kwargs)
