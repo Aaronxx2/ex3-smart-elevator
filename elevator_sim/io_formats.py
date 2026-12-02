@@ -29,12 +29,22 @@ def write_requests(requests: list[Request], path: str | Path) -> None:
 
 
 def read_requests(path: str | Path) -> list[Request]:
+    """Read a request list. Raises ValueError naming the problem (missing
+    column, non-integer value with its line number)."""
     with open(path, newline="", encoding="utf-8") as fh:
-        rows = list(csv.DictReader(fh))
+        reader = csv.DictReader(fh)
+        missing = [c for c in REQUEST_HEADER[1:] if c not in (reader.fieldnames or [])]
+        if missing:
+            raise ValueError(f"{path}: missing column(s) {missing}; expected header {','.join(REQUEST_HEADER)}")
+        rows = list(reader)
     reqs = []
     for i, row in enumerate(rows):
-        rid = int(row["id"]) if row.get("id") not in (None, "") else i
-        reqs.append(Request(rid, int(row["time"]), int(row["src"]), int(row["target"])))
+        line = i + 2   # 1-based, after the header
+        try:
+            rid = int(row["id"]) if row.get("id") not in (None, "") else i
+            reqs.append(Request(rid, int(row["time"]), int(row["src"]), int(row["target"])))
+        except (TypeError, ValueError):
+            raise ValueError(f"{path}, line {line}: expected integers, got {dict(row)}") from None
     reqs.sort(key=lambda r: (r.time, r.id))
     return reqs
 

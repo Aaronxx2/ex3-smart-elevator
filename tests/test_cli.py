@@ -46,3 +46,15 @@ def test_ping_unreachable_esp(tmp_path, capsys):
     cfg = write_cfg(tmp_path, port=port, timeout_s=0.3, retries=0)
     assert main(["ping", "--config", str(cfg)]) == 2
     assert "unreachable" in capsys.readouterr().err
+
+
+def test_bad_requests_csv_is_reported(tmp_path, capsys):
+    cfg = write_cfg(tmp_path)
+    no_target = tmp_path / "a.csv"
+    no_target.write_text("id,time,src\n0,1,0\n", encoding="utf-8")
+    assert main(["simulate", "--config", str(cfg), "--requests", str(no_target)]) == 2
+    assert "missing column(s) ['target']" in capsys.readouterr().err
+    bad_value = tmp_path / "b.csv"
+    bad_value.write_text("id,time,src,target\n0,1,0,3\n1,two,0,4\n", encoding="utf-8")
+    assert main(["simulate", "--config", str(cfg), "--requests", str(bad_value)]) == 2
+    assert "line 3" in capsys.readouterr().err
