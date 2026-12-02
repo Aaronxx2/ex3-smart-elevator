@@ -5,14 +5,16 @@ on:
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        python: ["3.10", "3.13"]     # oldest supported (pyproject) and newest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python }}
       - run: pip install -r requirements-dev.txt
       - name: Build the ESP32 emulator (also compiles the firmware allocator library)
         if: runner.os == 'Linux'
