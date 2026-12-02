@@ -1,7 +1,8 @@
 """Animated replay of a simulation (tkinter, no extra dependency).
 
 Left  : the building - one shaft per elevator, cars with their load, open doors
-        highlighted, and the number of people waiting on each floor.
+        highlighted, and the people waiting on each floor, coloured by the car
+        they were allocated to (the key information of destination dispatch).
 Right : clock, live metrics, per-car status and the latest stops.
 Bottom: play / pause, speed, and a time slider to jump anywhere.
 """
@@ -28,7 +29,9 @@ class ReplayApp:
         self.n_cars = cfg.elevators.count
         self.idx = 0
         self.playing = False
-        self.speed = tk.IntVar(value=10)
+        self.speed = tk.IntVar(value=10)    # simulated seconds per real second
+        self._pos = 0.0                     # fractional frame position while playing
+        self._syncing = False               # True while the slider is moved by the code
 
         # journeys finished up to time t, for the live metrics
         done = sorted((p.alight_time, p.journey_time, p.wait_time)
@@ -95,27 +98,36 @@ class ReplayApp:
         if self.playing:
             if self.idx >= len(self.frames) - 1:
                 self.idx = 0
+                self._pos = 0.0
             self._tick()
 
     def _on_slide(self, value):
+        if self._syncing:            # moved by _tick, which draws itself
+            return
         self.idx = int(float(value))
+        self._pos = float(self.idx)
         self._draw()
+
+    TICK_MS = 40                     # 25 redraws per second whatever the speed
 
     def _tick(self):
         if not self.playing:
             return
         try:
-            step = max(1, int(self.speed.get()) // 10)
-            delay = max(10, 100 // max(1, int(self.speed.get())))
+            speed = max(1, int(self.speed.get()))
         except (tk.TclError, ValueError):
-            step, delay = 1, 100
-        self.idx = min(len(self.frames) - 1, self.idx + step)
+            speed = 1
+        # linear speed: `speed` simulated seconds (= frames) per real second
+        self._pos = min(len(self.frames) - 1, max(self._pos, self.idx) + speed * self.TICK_MS / 1000)
+        self.idx = int(self._pos)
+        self._syncing = True
         self.slider.set(self.idx)
+        self._syncing = False
         self._draw()
         if self.idx >= len(self.frames) - 1:
             self.toggle()
             return
-        self.root.after(delay, self._tick)
+        self.root.after(self.TICK_MS, self._tick)
 
     # ----------------------------------------------------------------- drawing
     def _draw(self):
@@ -136,15 +148,15 @@ class ReplayApp:
             c.create_line(left - 80, y + row, right, y + row, fill=LINE)
             label = "L" if fl == self.cfg.building.lobby_floor else str(fl)
             c.create_text(left - 70, y + row / 2, text=label, fill=MUTED, font=("Segoe UI", 9))
-            n = f.waiting[fl]
-            if n:
-                dots = min(n, 6)
-                for k in range(dots):
-                    x = left - 52 + k * 8
-                    c.create_oval(x, y + row / 2 - 3, x + 6, y + row / 2 + 3, fill="#e2513c", outline="")
-                if n > 6:
-                    c.create_text(left - 4, y + row / 2, text=f"+{n - 6}", fill=INK,
-                                  font=("Segoe UI", 8), anchor="e")
+            # one dot per waiting person, in the colour of the car allocated to them
+            dots = [k for k, cnt in enumerate(f.waiting_by_car[fl]) for _ in range(cnt)]
+            for j, k in enumerate(dots[:6]):
+                x = left - 52 + j * 8
+                c.create_oval(x, y + row / 2 - 3, x + 6, y + row / 2 + 3,
+                              fill=CAR_COLORS[k % len(CAR_COLORS)], outline="")
+            if len(dots) > 6:
+                c.create_text(left - 4, y + row / 2, text=f"+{len(dots) - 6}", fill=INK,
+                              font=("Segoe UI", 8), anchor="e")
         cap = self.cfg.elevators.capacity
         for k in range(self.n_cars):
             x0 = left + k * shaft_w + 6
