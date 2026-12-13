@@ -1,15 +1,14 @@
-"""Sensitivity experiments behind docs/07_results.md.
+"""Experiments behind docs/07_results.md.
 
-Runs every local allocator on several variants of config/simulation.json, over
-several seeds, and writes the Markdown tables used in the results document:
+Runs every local algorithm on several scenarios, over several seeds, and writes
+the Markdown tables of docs/experiments.md:
 
-    python scripts/run_experiments.py                 # 10 seeds -> docs/experiments.md
+    python scripts/run_experiments.py                     # 10 seeds
     python scripts/run_experiments.py --seeds 3 --out -   # quick run, print only
 
-Statistics are computed from the raw passenger records of each run (not from
-rounded averages), over *delivered* passengers. Undelivered passengers are
-counted and reported separately. "mean ± sd" is across seeds: each seed is one
-independent request list.
+Each seed is one independent request list AND one set of random boarding
+times (the seed of the contract config). "mean ± sd" is across seeds.
+Statistics are over delivered passengers; undelivered ones are counted apart.
 """
 from __future__ import annotations
 
@@ -23,44 +22,37 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from elevator_sim.allocators import LOCAL_ALLOCATORS, make_allocator  # noqa: E402
-from elevator_sim.config import SimConfig  # noqa: E402
+from elevator_sim.algorithms import LOCAL_ALGORITHMS, make_algorithm  # noqa: E402
+from elevator_sim.config import RunConfig  # noqa: E402
+from elevator_sim.contract import SimulationConfig  # noqa: E402
 from elevator_sim.generator import generate_requests  # noqa: E402
 from elevator_sim.simulator import simulate  # noqa: E402
 
-STATS = ["avg_wait", "avg_journey", "p95_journey", "max_journey"]
+
+def load(path):
+    return json.loads((ROOT / path).read_text(encoding="utf-8"))
 
 
-def variant(base: dict, rate_factor=1.0, cars=None) -> SimConfig:
-    d = copy.deepcopy(base)
-    for p in d["traffic"]["periods"]:
-        p["rate_per_minute"] *= rate_factor
-    if cars:
-        d["elevators"]["count"] = cars
-        d["elevators"]["initial_floors"] = [0] * cars
-    return SimConfig.from_dict(d)
+def scenario(building: dict, run: dict, rate=1.0):
+    run = copy.deepcopy(run)
+    for p in run["traffic"]["periods"]:
+        p["rate_per_minute"] *= rate
+    return building, RunConfig.from_dict(run)
 
 
-def run_one(cfg, name, seed) -> dict:
-    res = simulate(cfg, generate_requests(cfg, seed=seed), make_allocator(name, cfg), record_frames=False)
-    done = [p for p in res.passengers if p.alight_time is not None]
-    journeys = [p.journey_time for p in done]
-    waits = [p.wait_time for p in done]
-    return {
-        "requests": res.metrics.requests,
-        "undelivered": res.metrics.undelivered,
-        "avg_wait": sum(waits) / len(waits),
-        "avg_journey": sum(journeys) / len(journeys),
-        "p95_journey": res.metrics.p95_journey,
-        "max_journey": max(journeys),
-        "stops": res.metrics.total_stops,
-        "floors": res.metrics.floors_travelled,
-    }
+def run_one(building: dict, run: RunConfig, name: str, seed: int) -> dict:
+    cfg = SimulationConfig.from_dict({**building, "seed": seed})
+    res = simulate(cfg, run, generate_requests(cfg, run), make_algorithm(name))
+    done = [p for p in res.trips if p.t_drop is not None]
+    j = [p.journey for p in done]
+    m = res.metrics
+    return {"requests": m.requests, "undelivered": m.undelivered, "re_requests": m.re_requests,
+            "avg_wait": sum(p.wait for p in done) / len(done), "avg_journey": sum(j) / len(j),
+            "p95_journey": m.p95_journey, "max_journey": max(j), "stops": m.stops, "floors": m.floors_travelled}
 
 
 def ms(values) -> str:
-    return f"{statistics.mean(values):.1f} ± {statistics.stdev(values):.1f}" if len(values) > 1 \
-        else f"{values[0]:.1f}"
+    return f"{statistics.mean(values):.1f} ± {statistics.stdev(values):.1f}" if len(values) > 1 else f"{values[0]:.1f}"
 
 
 def main(argv=None) -> None:
@@ -69,55 +61,52 @@ def main(argv=None) -> None:
     ap.add_argument("--out", default=str(ROOT / "docs" / "experiments.md"), help="'-' = stdout only")
     args = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")   # Windows consoles default to cp1252
+        sys.stdout.reconfigure(encoding="utf-8")
 
-    base = json.loads((ROOT / "config" / "simulation.json").read_text(encoding="utf-8"))
+    office, example, run = load("config/building.json"), load("contract/example.config.json"), load("config/run.json")
     scenarios = {
-        "default (4 cars)": variant(base),
-        "light traffic (x0.5)": variant(base, rate_factor=0.5),
-        "heavy traffic (x1.5)": variant(base, rate_factor=1.5),
-        "3 cars": variant(base, cars=3),
-        "6 cars": variant(base, cars=6),
+        "office tower, light (x0.5)": scenario(office, run, 0.5),
+        "office tower, default (x1)": scenario(office, run, 1.0),
+        "office tower, busy (x1.5)": scenario(office, run, 1.5),
+        "office tower, heavy (x2)": scenario(office, run, 2.0),
+        "office tower, overload (x2.5)": scenario(office, run, 2.5),
+        "contract example (2 cars), x0.5": scenario(example, run, 0.5),
     }
     seeds = list(range(42, 42 + args.seeds))
-    names = list(LOCAL_ALLOCATORS)
-    runs = {(sc, n): [run_one(cfg, n, s) for s in seeds] for sc, cfg in scenarios.items() for n in names}
+    names = list(LOCAL_ALGORITHMS)
+    runs = {(sc, n): [run_one(b, r, n, s) for s in seeds] for sc, (b, r) in scenarios.items() for n in names}
 
     lines = [f"<!-- generated by scripts/run_experiments.py --seeds {args.seeds} -->",
-             f"Seeds {seeds[0]}–{seeds[-1]} ({len(seeds)} independent request lists per scenario). "
-             "Values are mean ± standard deviation across seeds, in seconds.", ""]
-
-    lines += ["### Average journey time (call → arrival)", "",
-              "| scenario | " + " | ".join(names) + " | eta vs nearest | eta vs nearest_load |",
-              "|---" * (len(names) + 3) + "|"]
+             f"Seeds {seeds[0]}–{seeds[-1]} ({len(seeds)} request lists and boarding-time draws per scenario). "
+             "Mean ± standard deviation across seeds, in seconds. The x factors scale the call rates of "
+             "config/run.json (10 / 5 / 10 calls per minute).", "",
+             "### Average journey time (ASSIGN → DROPOFF), the objective", "",
+             "| scenario | " + " | ".join(names) + " | eta vs eta_own | eta vs nearest_load |",
+             "|---" * (len(names) + 3) + "|"]
     for sc in scenarios:
-        means = {n: statistics.mean(r["avg_journey"] for r in runs[sc, n]) for n in names}
+        mean = {n: statistics.mean(r["avg_journey"] for r in runs[sc, n]) for n in names}
         cells = [ms([r["avg_journey"] for r in runs[sc, n]]) for n in names]
         cells = [f"**{c}**" if n == "eta" else c for c, n in zip(cells, names)]
-        vs = [f"{100 * (means['eta'] / means[b] - 1):+.0f} %" for b in ("nearest", "nearest_load")]
+        vs = [f"{100 * (mean['eta'] / mean[b] - 1):+.0f} %" for b in ("eta_own", "nearest_load")]
         lines.append(f"| {sc} | " + " | ".join(cells) + " | " + " | ".join(vs) + " |")
 
     lines += ["", "### 95th percentile of journey time", "",
-              "| scenario | " + " | ".join(names) + " | eta vs nearest_load |",
-              "|---" * (len(names) + 2) + "|"]
+              "| scenario | " + " | ".join(names) + " |", "|---" * (len(names) + 1) + "|"]
     for sc in scenarios:
-        means = {n: statistics.mean(r["p95_journey"] for r in runs[sc, n]) for n in names}
-        cells = [ms([r["p95_journey"] for r in runs[sc, n]]) for n in names]
-        lines.append(f"| {sc} | " + " | ".join(cells) +
-                     f" | {100 * (means['eta'] / means['nearest_load'] - 1):+.0f} % |")
+        lines.append(f"| {sc} | " + " | ".join(ms([r["p95_journey"] for r in runs[sc, n]]) for n in names) + " |")
 
-    lines += ["", "### Details per scenario and allocator", "",
-              "| scenario | allocator | requests | undelivered | avg wait | avg journey | p95 | max | stops | floors |",
-              "|---|---|---|---|---|---|---|---|---|---|"]
+    lines += ["", "### Details", "",
+              "| scenario | algorithm | calls | re-requests (full car) | undelivered | avg wait | avg journey | p95 | "
+              "max | stops | floors travelled |", "|---" * 11 + "|"]
     for sc in scenarios:
         for n in names:
             rs = runs[sc, n]
             lines.append(
-                f"| {sc} | {n} | {sum(r['requests'] for r in rs)} | {sum(r['undelivered'] for r in rs)} | "
-                f"{ms([r['avg_wait'] for r in rs])} | {ms([r['avg_journey'] for r in rs])} | "
-                f"{ms([r['p95_journey'] for r in rs])} | {max(r['max_journey'] for r in rs)} | "
-                f"{statistics.mean(r['stops'] for r in rs):.0f} | {statistics.mean(r['floors'] for r in rs):.0f} |")
-
+                f"| {sc} | {n} | {sum(r['requests'] for r in rs)} | {sum(r['re_requests'] for r in rs)} | "
+                f"{sum(r['undelivered'] for r in rs)} | {ms([r['avg_wait'] for r in rs])} | "
+                f"{ms([r['avg_journey'] for r in rs])} | {ms([r['p95_journey'] for r in rs])} | "
+                f"{max(r['max_journey'] for r in rs):.0f} | {statistics.mean(r['stops'] for r in rs):.0f} | "
+                f"{statistics.mean(r['floors'] for r in rs):.0f} |")
     text = "\n".join(lines) + "\n"
     print(text)
     if args.out != "-":

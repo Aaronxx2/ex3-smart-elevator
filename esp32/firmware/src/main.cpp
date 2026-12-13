@@ -1,8 +1,11 @@
 // ESP32 firmware: elevator allocation unit.
 //
-// The PC simulator sends one ALLOC line per elevator call and the ESP32 answers
-// with the chosen car. The decision logic lives in lib/allocator (shared with
-// the PC emulator). Two transports carry the SAME line protocol:
+// The ESP32 is the allocation algorithm of the shared class contract: the PC
+// simulator sends the SimulationConfig once, then before each call one
+// ElevatorState per car and the Request; the ESP32 answers with the Response
+// (one JSON object per line, docs/protocol.md). It keeps its own model of the
+// cars between messages. The logic lives in lib/allocator (shared with the PC
+// emulator). Two transports carry the SAME line protocol:
 //   * WiFi : TCP server on port 5000 (the assignment's link);
 //   * USB  : the serial console (115200 baud), used for bring-up, tests and
 //            timing measurements before the board is on a WiFi network.
@@ -13,11 +16,13 @@
 // the background, and both transports are polled on every iteration.
 #include <Arduino.h>
 #include <WiFi.h>
+#include <esp_system.h>
+#include <esp_timer.h>
 
-#include "allocator.h"
+#include "dispatcher.h"
 #include "wifi_config.h"
 
-static const char* FIRMWARE_ID = "esp32-elevator-allocator/1.1";
+static const char* FIRMWARE_ID = "esp32-elevator-allocator/2.0";
 static const uint16_t PORT = 5000;
 static const uint32_t WIFI_ATTEMPT_MS = 15000;   // give up an attempt after this
 static const uint32_t WIFI_RETRY_MS = 30000;     // then retry this often
@@ -54,16 +59,25 @@ struct LineReader {
     }
 };
 
+// One algorithm instance for both transports: the building and the model of
+// the cars survive a reconnection (the PC sends the same config again).
+static elev::Dispatcher dispatcher;
+
+static uint64_t clockUs() { return (uint64_t)esp_timer_get_time(); }
+
 static String answer(String line) {
     if (line == "\x01") return "ERR line too long";
     line.trim();
     if (line.length() == 0) return "";  // blank line: keep-alive, no reply
+    if (line == "WIFI") {               // link status (the boot message is easy to miss)
+        // uptime and reset reason (esp_reset_reason_t: 1 power-on, 4 panic, 9 brownout...)
+        String boot = " up " + String(millis() / 1000) + "s reset " + String((int)esp_reset_reason());
+        if (WiFi.status() != WL_CONNECTED) return "WIFI down" + boot;
+        return "WIFI " + WiFi.localIP().toString() + " " + String(PORT) + " rssi " + String(WiFi.RSSI()) + boot;
+    }
     led(true);
-    uint32_t t0 = micros();
-    std::string reply = elev::handleLine(std::string(line.c_str()), FIRMWARE_ID);
-    uint32_t us = micros() - t0;
+    std::string reply = dispatcher.handleLine(std::string(line.c_str()), FIRMWARE_ID, clockUs);
     led(false);
-    if (reply.rfind("ASSIGN", 0) == 0) reply += " " + std::to_string(us);
     return String(reply.c_str());
 }
 
@@ -100,6 +114,7 @@ static void wifiPoll() {
     }
     if (!wifiAttempting && (int32_t)(now - wifiNextAttempt) >= 0) {
         WiFi.mode(WIFI_STA);
+        WiFi.setSleep(false);  // modem sleep adds ~100 ms to every reply (measured)
         WiFi.begin(WIFI_SSID, WIFI_PASSWORD, WIFI_CHANNEL);
         wifiAttempting = true;
         wifiAttemptStart = now;
@@ -147,8 +162,8 @@ static void serialPoll() {
 }
 
 void setup() {
-    // The USB serial RX buffer is 256 bytes by default: a multi-KB ALLOC line
-    // overflowed it and arrived corrupted ("ERR bad passenger"), found on the
+    // The USB serial RX buffer is 256 bytes by default: a multi-KB config line
+    // overflowed it and arrived corrupted, found on the
     // real ESP32-S3. It must hold a whole message; this must precede begin().
     Serial.setRxBufferSize(elev::MAX_LINE + 1024);
     Serial.begin(115200);
@@ -160,7 +175,7 @@ void setup() {
 #endif
     led(false);
     delay(200);
-    Serial.printf("# %s ready on serial; protocol: PING / ALLOC ...\n", FIRMWARE_ID);
+    Serial.printf("# %s ready on serial; protocol: contract JSON lines, PING, STATS\n", FIRMWARE_ID);
 }
 
 void loop() {

@@ -2,81 +2,86 @@
 
 ## Setting
 
-* A building with floors `0 … N-1` (floor `L` = lobby) and `K` elevator cars.
-* Each car `k` has a capacity `C` (people), needs `τ_f` seconds to travel one
-  floor and stays `τ_s` seconds at each stop (doors open, boarding, doors close).
-* **Destination dispatch**: a passenger does not press "up/down"; at time `t_i`
-  they enter their destination `d_i` on a keypad / app at their floor `s_i`.
-  A call is therefore the triple `r_i = (t_i, s_i, d_i)`.
-* The system must answer **immediately** with a car id `a_i ∈ {0..K-1}`. This
-  answer is final, because the passenger is told "go to car B" and walks to it.
+A building with a set of floors (basements allowed) and K elevators, described
+by the shared class contract ([contract/CONTRACT.md](../contract/CONTRACT.md)).
+Each elevator has its own served floors (an express car can skip floors), its
+own capacity (persons and weight), speed, acceleration, door times and
+boarding-time distribution.
+
+Passengers use **destination dispatch**: at time `t_r` a passenger on floor
+`src_r` enters the destination `dst_r` on a panel (a `Request`). The system
+must answer at once with one elevator (a `Response`). The assignment is final.
+
+The problem is **online**: a decision is taken when a call arrives, knowing the
+past and the present (where the cars are, who they already carry or must pick
+up), never the future calls.
 
 ## Decision variables
 
-`a_i` = the car allocated to request `i`, chosen **online**: at time `t_i`, using
-only the current state of the cars and the requests `r_1 … r_i`. Future calls
-are unknown.
+For every request r: the elevator `e(r)`, chosen among the elevators that stop
+at both `src_r` and `dst_r` (contract rule 8). The order in which a car serves
+its stops is not a decision of the algorithm: the cars follow a fixed
+collective-control rule (SCAN, see [03_low_level_design.md](03_low_level_design.md)).
 
 ## Objective
 
-The assignment defines the waiting time as *"the time between calling an elevator
-and getting to the destination"*. We call this the **journey time**:
+The contract's measure (section 12):
 
 ```
-J_i = alight_i − t_i          (= wait_i + ride_i, where wait_i = board_i − t_i)
+wait_r    = PICKUP_r  - ASSIGN_r
+journey_r = DROPOFF_r - ASSIGN_r          (ASSIGN_r = t_r)
+
+minimise  J = Σ_r journey_r              (equivalently, the average journey time)
 ```
 
-and minimise the total (equivalently, the average) journey time:
+`PICKUP` and `DROPOFF` are the moments the doors are fully open on `src_r` and
+`dst_r`. A passenger who could not get on a full car calls again (contract
+section 9); the journey is still counted from the first call.
 
-```
-minimise  Σ_i J_i(a_1, …, a_n)
-```
-
-We also report the pure waiting time (`board − call`), the 95th percentile and
-the maximum journey time, because a good average must not hide passengers
-who wait forever (fairness).
+The 95th percentile and the maximum of the journey time are reported too:
+minimising the mean alone could starve a few passengers.
 
 ## Constraints
 
-1. Each request is served by exactly one car, and it is the allocated one.
-2. Car load ≤ `C` at all times. A person who cannot board waits for the next visit.
-3. Physics: a car moves one floor per `τ_f` ticks. A car only reverses when it
-   has nothing left to serve in its current direction (SCAN movement, as in
-   collective control). See below for the exact rules and their simplifications.
-4. Pickup happens before drop-off: `t_i ≤ board_i < alight_i`.
-5. Online: `a_i` may depend only on information available at `t_i`.
+* A car stops only at its served floors; a request may only go to a car that
+  serves both its floors (rule 8).
+* Capacity: at most `min(max_persons, ⌊max_weight_kg / 75 kg⌋)` people on board
+  (the contract gives no passenger weight; 75 kg is our assumption).
+* Motion (contract section 7): constant acceleration `a` up to `v_max`, cruise,
+  braking at `a`. A car stops at rest on a floor; it can add a stop ahead of
+  it only if it can still brake (distance ≥ v² / 2a).
+* A stop: doors open (`door_open_s`), passengers get off then on, each taking
+  a boarding time drawn from a normal law `N(mean, std)` clamped at `min`,
+  doors close (`door_close_s`).
+* Passengers board in call order while there is room.
 
 ## Why it is hard
 
-The offline version, where all calls are known in advance, is a variant of the
-capacitated *dial-a-ride / vehicle-routing problem with time windows*. That
-problem is NP-hard. On top of that, the real problem is online, so even an
-optimal offline solver cannot be used. We therefore use a fast **greedy
-marginal-cost heuristic** with an exact forward model of the cars (see
+* Online: a decision that is good now can be bad when the next calls arrive.
+* Coupled: giving a passenger to a car delays everybody already assigned to
+  it (one more stop: doors, boarding, braking and accelerating again).
+* Even offline (all calls known), assigning calls to cars with capacities and
+  stop sequences is a vehicle-routing problem with time windows (NP-hard).
+* Boarding times are random: the algorithm can only plan with their mean and
+  must correct its model with the state reports of the cars.
+
+So we use a greedy online rule with an exact model of the cars (method in
 [04_allocation_algorithm.md](04_allocation_algorithm.md)).
 
 ## Model simplifications (stated explicitly)
 
-The exact rules are in `Elevator.step` ([03_low_level_design.md](03_low_level_design.md)).
-Compared with a real controller:
-
-* **Stop duration.** A stop lasts `τ_s + 1` ticks: one tick for the exchange,
-  plus `τ_s` ticks with the doors open. Leaving a floor from rest costs one more
-  tick, which stands in for acceleration. A floor that the car passes without
-  stopping costs exactly `τ_f`.
-* **Boarding ignores direction.** An allocated passenger boards whenever their
-  car stops at their floor, even if the car first goes the other way. Real
-  destination-dispatch cars would only open for them in the right direction.
-  This affects all allocators. It most likely penalises the baselines more,
-  because they allocate cars moving the wrong way more often.
-* **Late calls at open doors.** A passenger who calls while their car's doors
-  are already open at their floor does not board this time. They wait for the
-  car's next stop there.
-* **Allocation is final.** As in real destination dispatch, the passenger is
-  told which car to take, so no re-allocation is allowed.
-
-## Discrete-time model
-
-Time advances in ticks of 1 second; `τ_f`, `τ_s` are integers. Integer time
-makes the simulation deterministic and reproducible. It also lets the Python
-simulator and the C++ ESP32 code produce **bit-identical** decisions.
+* **Direction-agnostic boarding.** A waiting passenger gets on the car given to
+  them at its first stop on their floor, whatever the direction; a passenger
+  going down may ride up first. This is consistent with destination dispatch
+  (the passenger walks to the announced car) and the algorithm accounts for
+  the detour in its cost.
+* **Passenger weight.** Fixed 75 kg per passenger for the weight limit
+  (`passenger_weight_kg` in `config/run.json` for the simulator; the
+  algorithm, which only receives contract data, also assumes 75 kg).
+* **Distance in floors.** Positions and speeds are in floors (contract); floor
+  numbers are taken as equally spaced, even where a building lists only some
+  floors.
+* **No parking strategy**: an idle car waits where it stopped (no return to
+  the lobby before a peak).
+* **Boarding time** is one draw per passenger (the same value for getting on and
+  off, as the contract says), independent of crowding.

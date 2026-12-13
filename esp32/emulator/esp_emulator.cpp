@@ -1,11 +1,12 @@
 // ESP32 emulator for the PC.
 //
-// Runs the very same allocator code as the firmware (../firmware/lib/allocator)
+// Runs the very same algorithm code as the firmware (../firmware/lib/allocator)
 // behind the very same TCP line protocol, so the simulator cannot tell the
 // difference between this program and a real ESP32 on the WiFi network.
+// Like the board, it keeps its state (the building and its model of the cars)
+// across connections.
 //
-// Build:  g++ -std=c++17 -O2 -I../firmware/lib/allocator esp_emulator.cpp
-//             ../firmware/lib/allocator/allocator.cpp -o esp_emulator [-static -lws2_32 on Windows]
+// Build:  build.ps1 (Windows) or make (Linux / macOS)
 // Run:    esp_emulator [--port 5000] [--latency-ms 0] [--quiet]
 #include <chrono>
 #include <cstdio>
@@ -14,7 +15,7 @@
 #include <string>
 #include <thread>
 
-#include "allocator.h"
+#include "dispatcher.h"
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -32,7 +33,14 @@ typedef int sock_t;
 static bool sockValid(sock_t s) { return s >= 0; }
 #endif
 
-static const char* FIRMWARE_ID = "esp32-elevator-allocator/1.0 (pc-emulator)";
+static const char* FIRMWARE_ID = "esp32-elevator-allocator/2.0 (pc-emulator)";
+
+static elev::Dispatcher dispatcher;
+
+static uint64_t clockUs() {
+    return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
+               std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 static bool sendAll(sock_t s, const std::string& data) {
     size_t sent = 0;
@@ -74,11 +82,7 @@ static void serveClient(sock_t client, int latencyMs, bool quiet) {
             buf.erase(0, pos + 1);
             if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line.empty()) continue;
-            auto t0 = std::chrono::steady_clock::now();
-            std::string reply = elev::handleLine(line, FIRMWARE_ID);
-            long us = (long)std::chrono::duration_cast<std::chrono::microseconds>(
-                          std::chrono::steady_clock::now() - t0).count();
-            if (reply.rfind("ASSIGN", 0) == 0) reply += " " + std::to_string(us);
+            std::string reply = dispatcher.handleLine(line, FIRMWARE_ID, clockUs);
             if (latencyMs > 0) std::this_thread::sleep_for(std::chrono::milliseconds(latencyMs));
             if (!sendAll(client, reply + "\n")) return;
             ++handled;

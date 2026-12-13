@@ -1,42 +1,61 @@
-"""Time-based request generator driven by the simulation JSON.
+"""Time-based request generator (contract requests.csv).
 
-Each traffic period is a Poisson process (exponential inter-arrival times) with
-its own rate and its own traffic mix:
-  up    : lobby -> random upper floor        (morning arrivals)
-  down  : random upper floor -> lobby        (evening departures)
-  inter : random floor -> other random floor (meetings, lunch...)
-The same seed always produces the same list (reproducible experiments).
+Each traffic period of the run config is a Poisson process (exponential
+inter-arrival times) with its own rate and mix:
+  up    : lobby -> another floor       (morning arrivals)
+  down  : another floor -> lobby       (evening departures)
+  inter : floor -> another floor       (meetings, lunch...)
+Only trips that at least one elevator serves are drawn (rule 6). Times are
+rounded to 0.01 s; ids are R1, R2... in time order. The same seed always gives
+the same list.
 """
 from __future__ import annotations
 
 import random
 
-from .config import SimConfig
-from .model import Request
+from .config import RunConfig
+from .contract import Request, SimulationConfig
+
+MAX_DRAWS = 1000
 
 
-def generate_requests(cfg: SimConfig, seed: int | None = None) -> list[Request]:
-    rng = random.Random(cfg.traffic.seed if seed is None else seed)
-    lobby = cfg.building.lobby_floor
-    others = [f for f in range(cfg.building.floors) if f != lobby]
-    raw: list[tuple[int, int, int]] = []
-    for period in cfg.traffic.periods:
+def generate_requests(cfg: SimulationConfig, run: RunConfig, seed: int | None = None) -> list[Request]:
+    rng = random.Random(cfg.seed if seed is None else seed)
+    b = cfg.building
+    lobby = b.lobby
+    others = [f for f in b.floors.floors if f != lobby]
+    if not others:
+        raise ValueError("the building needs at least two floors")
+
+    def served(s, d):
+        return any(e.serves(s, d) for e in b.elevators)
+
+    raw = []
+    for period in run.traffic.periods:
         if period.rate_per_minute <= 0:
             continue
-        rate_per_s = period.rate_per_minute / 60.0
+        rate = period.rate_per_minute / 60.0
         up, down, _ = period.mix.normalized()
-        t = float(period.start)
+        t = period.start_s
+        end = min(period.end_s, run.traffic.duration_s)
         while True:
-            t += rng.expovariate(rate_per_s)
-            if t >= period.end:
+            t += rng.expovariate(rate)
+            if t >= end:
                 break
-            u = rng.random()
-            if u < up:
-                src, dst = lobby, rng.choice(others)
-            elif u < up + down:
-                src, dst = rng.choice(others), lobby
+            for _ in range(MAX_DRAWS):
+                u = rng.random()
+                if u < up:
+                    src, dst = lobby, rng.choice(others)
+                elif u < up + down:
+                    src, dst = rng.choice(others), lobby
+                else:
+                    src, dst = rng.sample(others, 2) if len(others) > 1 else (lobby, others[0])
+                if served(src, dst):
+                    break
             else:
-                src, dst = rng.sample(others, 2)
-            raw.append((int(t), src, dst))
+                raise ValueError("no elevator serves the generated trips; check the elevator floors")
+            raw.append((round(t, 2), src, dst))
     raw.sort(key=lambda x: x[0])
-    return [Request(i, t, s, d) for i, (t, s, d) in enumerate(raw)]
+    reqs = [Request(f"R{i + 1}", t, s, d) for i, (t, s, d) in enumerate(raw)]
+    reqs.sort(key=lambda r: (r.time_s, r.request_id))      # contract order (ties by id)
+    return reqs

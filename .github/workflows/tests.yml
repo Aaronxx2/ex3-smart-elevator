@@ -16,11 +16,15 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: pip install -r requirements-dev.txt
-      - name: Build the ESP32 emulator (also compiles the firmware allocator library)
+      - name: Build the ESP32 emulator (compiles the firmware's algorithm library)
         if: runner.os == 'Linux'
         run: make -C esp32/emulator
       - run: python -m pytest -q
-      - name: Smoke-run the CLI
+      - name: Smoke-run the CLI on our building and on the contract example
         run: |
+          python -m elevator_sim validate --config contract/example.config.json
           python -m elevator_sim generate --out data/ci_requests.csv
           python -m elevator_sim compare --requests data/ci_requests.csv --out-dir ci_output
+          python -m elevator_sim validate --requests data/ci_requests.csv --output ci_output/output_eta.csv
+          python -m elevator_sim generate --config contract/example.config.json --out data/ci_example.csv
+          python -m elevator_sim compare --config contract/example.config.json --requests data/ci_example.csv --out-dir ci_output/example

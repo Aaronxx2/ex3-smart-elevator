@@ -1,22 +1,29 @@
 # Smart Elevator System: end-to-end design (Ex3)
 
-An online **destination-dispatch** allocation system for a building with several
-elevators. It includes a reproducible simulator, five allocation methods (ours, an ablation and three baselines), an
-animated GUI, and an **ESP32 implementation** of the allocator that talks to the
-simulator over WiFi (with a PC emulator and a Wokwi project for running it
-without a board).
+An online **destination-dispatch** allocation system built on the **shared class
+contract** ([contract/CONTRACT.md](contract/CONTRACT.md)). It includes:
+
+* an event-driven simulator in continuous time (acceleration, doors, random
+  boarding times from the seed, floors skipped by express cars, full cars);
+* five allocation algorithms (ours, an ablation and three baselines);
+* an animated GUI;
+* the algorithm running on an **ESP32**, which receives the contract messages
+  over WiFi or USB.
+
+All files and messages follow the contract. A contract config, request list or
+algorithm from another student plugs in directly.
 
 ![GUI](docs/img/gui.png)
 
-**Result:** over 5 scenarios × 10 seeds, the ETA marginal-cost allocator has
-the lowest average call-to-arrival time everywhere. It is **12–32 % better than
-a load-aware nearest-car baseline** (default scenario: 60.4 ± 2.1 s vs
-76.4 ± 4.7 s), with a 21–35 % shorter 95th percentile. An ablation shows that
-the "delay caused to others" term is responsible for part of the gain. The
-ESP32 C++ code makes exactly the same decisions as the Python simulator
-(software-in-the-loop, on a PC emulator: no board was available). See
-[docs/07_results.md](docs/07_results.md), which also lists the model
-simplifications.
+**Result:** over 6 scenarios × 10 seeds, the ETA marginal-cost algorithm has the
+lowest average journey time (`DROPOFF − ASSIGN`) everywhere:
+
+* **12 to 33 % better than a load-aware nearest-car baseline**;
+* its lead over the same predictor without the "delay to others" term grows
+  with traffic, from 2 % to 19 %.
+
+On the real ESP32-S3, all 520 calls of the main scenario give **the same output
+file as Python, bit for bit**, over WiFi and over USB. See [docs/07_results.md](docs/07_results.md).
 
 ## Assignment map
 
@@ -26,111 +33,111 @@ simplifications.
 | 2 | Optimization problem | [docs/01_problem_definition.md](docs/01_problem_definition.md) |
 | 3 | High-level design | [docs/02_high_level_design.md](docs/02_high_level_design.md) |
 | 4 | Low-level design (classes, methods) | [docs/03_low_level_design.md](docs/03_low_level_design.md) |
-| 5 | Allocation method | [docs/04_allocation_algorithm.md](docs/04_allocation_algorithm.md), `elevator_sim/allocators.py` |
-| 6 | Simulation parameters (JSON) | [config/simulation.json](config/simulation.json), [docs/05_simulation_parameters.md](docs/05_simulation_parameters.md) |
-| 7 | Time-based requests + auto-generator | `elevator_sim/generator.py`, [data/requests.csv](data/requests.csv) |
-| 8 | Full simulation + GUI | `elevator_sim/simulator.py`, `elevator_sim/gui.py` |
-| 9 | Testing strategy | [docs/06_testing_strategy.md](docs/06_testing_strategy.md), `tests/` (109 tests, CI on Linux + Windows, Python 3.10 and 3.13) |
-| 10 | Output = request list + allocation + one line per stop | `output/allocation_eta.csv` (format below) |
-| 11 | Allocation on ESP32 over WiFi | `esp32/firmware/`, `esp32/emulator/`, [docs/protocol.md](docs/protocol.md) |
+| 5 | Allocation method | [docs/04_allocation_algorithm.md](docs/04_allocation_algorithm.md), `elevator_sim/algorithms.py` |
+| 6 | Simulation parameters (JSON) | [config/building.json](config/building.json) (contract), [config/run.json](config/run.json), [docs/05_simulation_parameters.md](docs/05_simulation_parameters.md) |
+| 7 | Time-based requests + auto-generator | `elevator_sim/generator.py`, [data/requests.csv](data/requests.csv) (contract `requests.csv`) |
+| 8 | Full simulation + GUI | `elevator_sim/simulator.py`, `elevator_sim/car.py`, `elevator_sim/gui.py` |
+| 9 | Testing strategy | [docs/06_testing_strategy.md](docs/06_testing_strategy.md), `tests/`: 130 tests, CI on Linux and Windows with Python 3.10 and 3.13 |
+| 10 | Output = request columns + allocation, a row per stop event | `output/output_eta.csv` (contract `output.csv`) |
+| 11 | Allocation on the ESP32 over WiFi / BLE | `esp32/`, [docs/protocol.md](docs/protocol.md), [docs/esp32_measurements.md](docs/esp32_measurements.md) |
 | 12 | Conclusions | [docs/07_results.md](docs/07_results.md), [docs/experiments.md](docs/experiments.md) |
 
 ## Quick start
 
-Requirements: Python ≥ 3.10 (tkinter is included). The simulator only needs
-the standard library. `pip install -r requirements-dev.txt` adds matplotlib
-(for the chart) and pytest, and `pip install -e .[plot,test]` does the same
-through `pyproject.toml`.
+Requirements: Python ≥ 3.10 (tkinter included). The simulator only needs the
+standard library. `pip install -r requirements-dev.txt` adds:
+
+* matplotlib, for the chart;
+* pytest and jsonschema, for the tests;
+* pyserial, for the USB link.
 
 ```powershell
-python -m elevator_sim generate              # config/simulation.json -> data/requests.csv
-python -m elevator_sim simulate              # ETA allocator -> output/allocation_eta.csv + metrics
-python -m elevator_sim compare               # all allocators + output/comparison.png
-python -m elevator_sim gui                   # animated replay (space = play/pause)
-python -m pytest                             # 109 tests
-python scripts/run_experiments.py            # 5 scenarios x 10 seeds -> docs/experiments.md
+python -m elevator_sim generate        # -> data/requests.csv
+python -m elevator_sim simulate        # eta -> output/output_eta.csv + metrics
+python -m elevator_sim compare         # every algorithm + output/comparison.png
+python -m elevator_sim gui             # animated replay (space = play / pause)
+python -m elevator_sim validate --requests data/requests.csv --output output/output_eta.csv
+python -m pytest                       # 130 tests
+python scripts/run_experiments.py      # 6 scenarios x 10 seeds -> docs/experiments.md
 ```
 
-Options: `--config`, `--requests`,
-`--allocator {round_robin,nearest,nearest_load,eta_own,eta,remote}`, `--out`,
-`--gui`, `--host`, `--port`, `--serial COMx` (USB link to the board). An error (bad config, unreachable ESP…) prints
-`error: …` and exits with code 2.
+Options:
+
+* `--config`: contract file, default `config/building.json`; any contract config works, e.g. `contract/example.config.json`.
+* `--run`: run settings, default `config/run.json`.
+* `--requests`, `--out`.
+* `--algorithm {round_robin,nearest,nearest_load,eta_own,eta,remote}`.
+* `--host`, `--port`, `--serial COMx`: link to the ESP32.
+
+An error prints `error: …` and exits with code 2.
+
+## Contract files
+
+**Requests** (`data/requests.csv`) are sorted by `time_s`, then `request_id`:
+```
+request_id,time_s,src,dst
+R1,6.12,0,8
+R2,7.81,0,3
+```
+
+**Output** (`output/output_<algorithm>.csv`): the same four columns plus
+`elevator_id`, `event` and `floor`. Each request has three rows: `ASSIGN` (the
+decision), `PICKUP` and `DROPOFF` (doors open on `src` and `dst`). All rows with
+the same `elevator_id`, `floor` and `time_s` describe one stop.
+```
+request_id,time_s,src,dst,elevator_id,event,floor
+R1,6.12,0,8,E1,ASSIGN,0
+R2,7.81,0,3,E2,ASSIGN,0
+R1,8.12,0,8,E1,PICKUP,0
+```
+
+A passenger left behind by a full car calls again with the id `R7-r2` (contract
+section 9). `validate` recomputes the metrics from such a file.
 
 ## ESP32 part
 
-The allocator is written once in portable C++ (`esp32/firmware/lib/allocator`)
-and runs in three ways:
+The algorithm is written once in portable C++ (`esp32/firmware/lib/allocator`):
+a line-by-line port of the Python one, with bit-identical doubles. It runs in
+three places:
 
 | Mode | How |
 |---|---|
-| **PC emulator** (no board needed) | `powershell -File esp32/emulator/build.ps1`, then `esp32/emulator/esp_emulator.exe --port 5000` |
-| **Wokwi** (simulated ESP32) | VS Code + PlatformIO + the Wokwi extension: `cd esp32/firmware; pio run -e esp32dev`, then *Wokwi: Start Simulator* (`wokwi.toml` forwards localhost:5000) |
-| **Real ESP32** | Copy `esp32/firmware/src/wifi_secrets.example.h` to `wifi_secrets.h` (git-ignored) and fill in your WiFi, run `pio run -e esp32-s3 -t upload` (or `-e esp32dev` for a classic ESP32), and set `esp.host` to the IP printed on the serial monitor |
-
-Then, from the PC:
+| **Real board** (ESP32-S3 tested) | `pip install platformio pyserial`, `cd esp32/firmware; pio run -e esp32-s3 -t upload`, then `--serial COM5` (USB) or `--host <ip>` (WiFi) |
+| **PC emulator** (no board) | `powershell -File esp32/emulator/build.ps1`, then `esp32/emulator/esp_emulator.exe --port 5000` |
+| **Wokwi** (simulated classic ESP32) | `cd esp32/firmware; pio run -e esp32dev`, then *Wokwi: Start Simulator* (`wokwi.toml` forwards localhost:5000) |
 
 ```powershell
-python -m elevator_sim ping                        # PONG esp32-elevator-allocator/1.1
-python -m elevator_sim simulate --allocator remote # every call is decided by the ESP32
-python -m elevator_sim compare --remote            # remote results == local eta results
+python -m elevator_sim ping --serial COM5                       # PONG esp32-elevator-allocator/2.0
+python -m elevator_sim simulate --algorithm remote --serial COM5
+python -m elevator_sim compare --remote --serial COM5           # remote == local eta, no fallback allowed
+python scripts/esp_benchmark.py --serial COM5                   # -> docs/esp32_measurements.md
 ```
 
-If the ESP becomes unreachable during `simulate --allocator remote`, calls are
-retried on a new connection, then decided locally with the same algorithm. The
-number of fallbacks is printed (`esp.fallback` in the JSON; `compare --remote`
-never falls back). Calls made while more than 512 people are in the building
-exceed one ESP message and are decided locally too, reported as `over_limit`.
+For WiFi:
 
-### Real board (ESP32-S3), verified
+1. Copy `esp32/firmware/src/wifi_secrets.example.h` to `wifi_secrets.h`. It is git-ignored.
+2. Put a 2.4 GHz network in it.
+3. Flash again.
+4. Read the IP on the serial console (`pio device monitor`).
+5. Use `--host <ip>`. The `WIFI` command over USB also gives the IP.
 
-The firmware was built with PlatformIO and run on an ESP32-S3 (QFN56, 240 MHz,
-4 MB flash, native USB). The same line protocol is served over WiFi (TCP port
-5000) **and** over the USB cable, so the board can be tested without a network:
+Tested on a home network: 520 calls over WiFi, output identical to Python,
+about 40 ms per call.
 
-```powershell
-pip install platformio pyserial
-cd esp32/firmware; pio run -e esp32-s3 -t upload; cd ../..
-python -m elevator_sim ping --serial COM5
-python -m elevator_sim simulate --allocator remote --serial COM5
-python scripts/esp_benchmark.py --serial COM5      # -> docs/esp32_measurements.md
-```
-
-All 519 calls of the main scenario were decided by the board: the output CSV
-is identical to the local `eta` run (`output/esp32_s3/`), 0 fallbacks, about 5 ms
-per call round trip. Measured compute times are in
-[docs/esp32_measurements.md](docs/esp32_measurements.md). For WiFi, copy
-`esp32/firmware/src/wifi_secrets.example.h` to `wifi_secrets.h` (gitignored), put
-your 2.4 GHz network in it, flash again, read the IP on the serial console
-(`pio device monitor`), then use `--host <ip>`.
-
-## File formats
-
-**Requests** (`data/requests.csv`): one call per line, sorted by time.
-```
-id,time,src,target
-0,6,0,9
-```
-
-**Output** (`output/allocation_<method>.csv`) has the same first columns, plus
-the allocated elevator. There is one `CALL` line per request and one `STOP`
-line per stop (`src = target = floor`, with the ids that boarded or alighted):
-```
-id,time,src,target,elevator,type,boarded,alighted
-0,6,0,9,0,CALL,,
-,6,0,0,0,STOP,0,
-```
+If the ESP becomes unreachable, the call is retried on a new connection, then
+decided locally by the same algorithm. Those calls are counted as fallbacks.
 
 ## Layout
 
 ```
-config/       simulation.json            - all parameters
-data/         requests.csv               - generated call list
-elevator_sim/ config, model, predictor, allocators, simulator, generator,
-              io_formats, protocol, gui, cli
-esp32/        firmware/ (PlatformIO + Wokwi), emulator/ (g++ build)
-docs/         design documents, results, images
-scripts/      run_experiments.py         - sensitivity study (mean ± sd over seeds)
-tests/        pytest suite (unit, system, CLI, software-in-the-loop)
-.github/      CI workflow
-output/       simulation outputs (regenerated)
+contract/     CONTRACT.md, elevator-contract.schema.json, example.config.json
+config/       building.json (contract) and run.json (our settings)
+data/         requests.csv                 generated call list
+elevator_sim/ contract, config, car, algorithms, simulator, generator,
+              io_formats, protocol, transport, gui, cli
+esp32/        firmware/ (PlatformIO, Wokwi), emulator/ (g++ build)
+docs/         design documents, results, measurements, images
+scripts/      run_experiments.py, esp_benchmark.py
+tests/        pytest suite (contract, unit, system, CLI, software in the loop)
+output/       simulation outputs; output/esp32_s3/ (USB) and output/esp32_s3_wifi/ = runs decided by the real board
 ```

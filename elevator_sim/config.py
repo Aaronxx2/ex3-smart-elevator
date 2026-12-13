@@ -1,78 +1,63 @@
-"""Simulation parameters: loading, defaults and validation of the JSON config."""
+"""Run settings: everything that is NOT part of the shared contract.
+
+The building (floors, elevators, physics) and the seed come from the contract
+file (contract.SimulationConfig). The contract forbids extra keys there, so the
+settings of this program live in a second JSON file, ``config/run.json``:
+
+    traffic     request generator: duration and traffic periods
+    simulation  algorithm, drain time, assumed passenger weight, GUI sampling
+    esp         link to the ESP32 / emulator
+
+Parsing is strict like the contract: unknown keys and wrong types are errors.
+"""
 from __future__ import annotations
 
 import json
-import typing
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
-from . import protocol
+from .contract import ContractError
 
-# Static bounds, shared with the ESP32 firmware (protocol.py mirrors allocator.h).
-# They guarantee that the *structure* of every message is accepted by the board.
-# They cannot bound the *traffic*: how many people are waiting depends on the
-# requests, so a snapshot can still exceed protocol.MAX_PASSENGERS at run time.
-# RemoteAllocator checks that before sending and decides such calls locally,
-# reported separately as "over_limit".
-MAX_FLOORS = protocol.MAX_FLOOR + 1
-MAX_CARS = protocol.MAX_CARS
-MAX_CAPACITY = protocol.MAX_CAPACITY
-MAX_PHASE_TICKS = protocol.MAX_PHASE_TICKS
-MAX_PREDICTION_TICKS = protocol.MAX_TICKS
-ALLOCATOR_CHOICES = ("round_robin", "nearest", "nearest_load", "eta_own", "eta", "remote")
+ALGORITHM_CHOICES = ("round_robin", "nearest", "nearest_load", "eta_own", "eta", "remote")
 
 
-class ConfigError(ValueError):
-    """Raised when the simulation JSON is invalid."""
-
-
-@dataclass
-class BuildingConfig:
-    floors: int = 20
-    lobby_floor: int = 0
-
-
-@dataclass
-class ElevatorsConfig:
-    count: int = 4
-    capacity: int = 10
-    floor_travel_time: int = 2   # seconds to travel one floor
-    stop_time: int = 8           # seconds the doors stay open at a stop (open + boarding + close)
-    initial_floors: list[int] = field(default_factory=list)
+class ConfigError(ContractError):
+    pass
 
 
 @dataclass
 class TrafficMix:
-    up: float = 1.0      # lobby -> upper floor
-    down: float = 0.0    # upper floor -> lobby
-    inter: float = 0.0   # upper floor -> other upper floor
+    up: float = 0.4       # lobby -> other floor
+    down: float = 0.4     # other floor -> lobby
+    inter: float = 0.2    # other floor -> other floor
 
     def normalized(self) -> tuple[float, float, float]:
-        total = self.up + self.down + self.inter
-        return self.up / total, self.down / total, self.inter / total
+        s = self.up + self.down + self.inter
+        return self.up / s, self.down / s, self.inter / s
 
 
 @dataclass
 class TrafficPeriod:
-    start: int
-    end: int
+    start_s: float
+    end_s: float
     rate_per_minute: float
-    mix: TrafficMix
+    mix: TrafficMix = field(default_factory=TrafficMix)
     name: str = ""
 
 
 @dataclass
 class TrafficConfig:
-    seed: int = 42
-    duration: int = 3600
+    duration_s: float = 3600.0
     periods: list[TrafficPeriod] = field(default_factory=list)
 
 
 @dataclass
 class SimulationSettings:
-    allocator: str = "eta"
-    max_drain_time: int = 3600          # extra time after the last request to deliver everybody
-    max_prediction_ticks: int = 100000  # safety bound for the ETA predictor
+    algorithm: str = "eta"
+    max_drain_s: float = 3600.0        # time allowed after the last call to empty the building
+    passenger_weight_kg: float = 75.0  # the contract has no passenger weight: assumed for max_weight_kg
+    frame_interval_s: float = 0.5      # GUI sampling period
 
 
 @dataclass
@@ -80,7 +65,7 @@ class EspConfig:
     host: str = "127.0.0.1"
     port: int = 5000
     timeout_s: float = 2.0
-    retries: int = 2                 # extra attempts (new connection each) per call
+    retries: int = 2                 # extra attempts (new connection each) per message
     retry_interval_s: float = 5.0    # after a failure, decide locally for this long
     fallback: bool = True            # decide locally when the ESP is unreachable
     transport: str = "tcp"           # "tcp" (WiFi) or "serial" (USB cable)
@@ -89,114 +74,63 @@ class EspConfig:
 
 
 @dataclass
-class SimConfig:
-    name: str = "default"
-    building: BuildingConfig = field(default_factory=BuildingConfig)
-    elevators: ElevatorsConfig = field(default_factory=ElevatorsConfig)
+class RunConfig:
     traffic: TrafficConfig = field(default_factory=TrafficConfig)
     simulation: SimulationSettings = field(default_factory=SimulationSettings)
     esp: EspConfig = field(default_factory=EspConfig)
+    name: str = "run"
 
-    # ------------------------------------------------------------------ loading
-    @staticmethod
-    def from_dict(data: dict) -> "SimConfig":
-        """Build and validate a config. Every problem (unknown key, wrong type,
-        value out of range) raises ConfigError naming the offending key."""
-        _expect_dict(data, "<root>")
-        _check_keys(data, {"name", "time_unit", "building", "elevators", "traffic", "simulation",
-                           "esp"}, "<root>")
-        tr = _expect_dict(data.get("traffic", {}), "traffic")
-        _check_keys(tr, {"seed", "duration", "periods"}, "traffic")
-        periods_raw = tr.get("periods", [])
-        if not isinstance(periods_raw, list):
-            raise ConfigError("traffic.periods must be a list")
-        periods = []
-        for i, raw in enumerate(periods_raw):
-            where = f"traffic.periods[{i}]"
-            _expect_dict(raw, where)
-            _check_keys(raw, {"name", "start", "end", "rate_per_minute", "mix"}, where)
-            for key in ("start", "end", "rate_per_minute"):
-                if key not in raw:
-                    raise ConfigError(f"{where}.{key} is required")
-            periods.append(TrafficPeriod(
-                start=_typed(raw["start"], int, f"{where}.start"),
-                end=_typed(raw["end"], int, f"{where}.end"),
-                rate_per_minute=_typed(raw["rate_per_minute"], float, f"{where}.rate_per_minute"),
-                mix=_build(TrafficMix, raw.get("mix", {}), f"{where}.mix"),
-                name=_typed(raw.get("name", ""), str, f"{where}.name"),
-            ))
-        cfg = SimConfig(
-            name=_typed(data.get("name", "default"), str, "name"),
-            building=_build(BuildingConfig, data.get("building", {}), "building"),
-            elevators=_build(ElevatorsConfig, data.get("elevators", {}), "elevators"),
-            traffic=TrafficConfig(
-                seed=_typed(tr.get("seed", 42), int, "traffic.seed"),
-                duration=_typed(tr.get("duration", 3600), int, "traffic.duration"),
-                periods=periods,
-            ),
-            simulation=_build(SimulationSettings, data.get("simulation", {}), "simulation"),
-            esp=_build(EspConfig, data.get("esp", {}), "esp"),
-        )
-        if not cfg.elevators.initial_floors:
-            cfg.elevators.initial_floors = [cfg.building.lobby_floor] * cfg.elevators.count
+    @classmethod
+    def from_dict(cls, d: Any) -> "RunConfig":
+        d = _expect_dict(d, "run config")
+        _check_keys(d, "run config", {"name", "traffic", "simulation", "esp"})
+        cfg = cls()
+        if "name" in d:
+            cfg.name = _typed(d["name"], str, "name")
+        if "traffic" in d:
+            t = _expect_dict(d["traffic"], "traffic")
+            _check_keys(t, "traffic", {"duration_s", "periods"})
+            cfg.traffic = TrafficConfig(
+                duration_s=_typed(t.get("duration_s", 3600), float, "traffic.duration_s"),
+                periods=[_period(p, f"traffic.periods[{i}]")
+                         for i, p in enumerate(_typed(t.get("periods", []), list, "traffic.periods"))])
+        if "simulation" in d:
+            cfg.simulation = _build(SimulationSettings, d["simulation"], "simulation")
+        if "esp" in d:
+            cfg.esp = _build(EspConfig, d["esp"], "esp")
         cfg.validate()
         return cfg
 
-    @staticmethod
-    def load(path: str | Path) -> "SimConfig":
+    @classmethod
+    def load(cls, path) -> "RunConfig":
+        path = Path(path)
         try:
-            with open(path, encoding="utf-8") as fh:
-                data = json.load(fh)
+            data = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            raise ConfigError(f"config file not found: {path}") from None
+            raise ConfigError(f"run config {path} not found") from None
         except json.JSONDecodeError as exc:
             raise ConfigError(f"{path} is not valid JSON: {exc}") from None
-        return SimConfig.from_dict(data)
+        try:
+            return cls.from_dict(data)
+        except ConfigError as exc:
+            raise ConfigError(f"{path}: {exc}") from None
 
-    # --------------------------------------------------------------- validation
     def validate(self) -> None:
-        b, e, tr, sim, esp = self.building, self.elevators, self.traffic, self.simulation, self.esp
-        if not 2 <= b.floors <= MAX_FLOORS:
-            raise ConfigError(f"building.floors must be in [2, {MAX_FLOORS}]")
-        if not 0 <= b.lobby_floor < b.floors:
-            raise ConfigError("building.lobby_floor must be inside the building")
-        if not 1 <= e.count <= MAX_CARS:
-            raise ConfigError(f"elevators.count must be in [1, {MAX_CARS}]")
-        if not 1 <= e.capacity <= MAX_CAPACITY:
-            raise ConfigError(f"elevators.capacity must be in [1, {MAX_CAPACITY}]")
-        if e.count * e.capacity > protocol.MAX_PASSENGERS:
-            raise ConfigError(f"elevators.count x elevators.capacity = {e.count * e.capacity} exceeds "
-                              f"{protocol.MAX_PASSENGERS}, the most people the ESP32 accepts per message")
-        if not 1 <= e.floor_travel_time <= MAX_PHASE_TICKS:
-            raise ConfigError(f"elevators.floor_travel_time must be in [1, {MAX_PHASE_TICKS}]")
-        if not 0 <= e.stop_time <= MAX_PHASE_TICKS:
-            raise ConfigError(f"elevators.stop_time must be in [0, {MAX_PHASE_TICKS}]")
-        if len(e.initial_floors) != e.count:
-            raise ConfigError("elevators.initial_floors must have one entry per elevator")
-        if any(not 0 <= f < b.floors for f in e.initial_floors):
-            raise ConfigError("elevators.initial_floors must be inside the building")
-        if tr.duration < 1:
-            raise ConfigError("traffic.duration must be >= 1")
-        for p in tr.periods:
-            if not 0 <= p.start < p.end <= tr.duration:
-                raise ConfigError(f"traffic period '{p.name}' must satisfy 0 <= start < end <= duration")
+        t, s, esp = self.traffic, self.simulation, self.esp
+        if t.duration_s <= 0:
+            raise ConfigError("traffic.duration_s must be > 0")
+        for i, p in enumerate(t.periods):
+            if not 0 <= p.start_s < p.end_s:
+                raise ConfigError(f"traffic.periods[{i}]: need 0 <= start_s < end_s")
             if p.rate_per_minute < 0:
-                raise ConfigError(f"traffic period '{p.name}' has a negative rate")
-            if min(p.mix.up, p.mix.down, p.mix.inter) < 0 or p.mix.up + p.mix.down + p.mix.inter <= 0:
-                raise ConfigError(f"traffic period '{p.name}' has an invalid mix")
-            if b.floors < 3 and p.mix.inter > 0:
-                raise ConfigError("inter-floor traffic needs at least 3 floors")
-        if sim.allocator not in ALLOCATOR_CHOICES:
-            raise ConfigError(f"simulation.allocator must be one of {list(ALLOCATOR_CHOICES)}")
-        if sim.max_drain_time < 0:
-            raise ConfigError("simulation.max_drain_time must be >= 0")
-        # The predictor must be able to see a car empty itself; a tiny horizon
-        # silently turns every cost into INFEASIBLE (all calls -> car 0).
-        min_horizon = 4 * b.floors * (e.floor_travel_time + e.stop_time + 1)
-        if not min(min_horizon, MAX_PREDICTION_TICKS) <= sim.max_prediction_ticks <= MAX_PREDICTION_TICKS:
-            raise ConfigError(f"simulation.max_prediction_ticks must be in "
-                              f"[{min(min_horizon, MAX_PREDICTION_TICKS)}, {MAX_PREDICTION_TICKS}] "
-                              f"for this building")
+                raise ConfigError(f"traffic.periods[{i}].rate_per_minute must be >= 0")
+            m = p.mix
+            if min(m.up, m.down, m.inter) < 0 or m.up + m.down + m.inter <= 0:
+                raise ConfigError(f"traffic.periods[{i}].mix: weights must be >= 0 with a positive sum")
+        if s.algorithm not in ALGORITHM_CHOICES:
+            raise ConfigError(f"simulation.algorithm must be one of {ALGORITHM_CHOICES}")
+        if s.max_drain_s <= 0 or s.passenger_weight_kg <= 0 or s.frame_interval_s <= 0:
+            raise ConfigError("simulation.max_drain_s, passenger_weight_kg and frame_interval_s must be > 0")
         if not esp.host:
             raise ConfigError("esp.host must not be empty")
         if not 1 <= esp.port <= 65535:
@@ -213,47 +147,51 @@ class SimConfig:
             raise ConfigError("esp.baudrate must be > 0")
 
 
-# ---------------------------------------------------------------- helpers
-def _expect_dict(value, where: str) -> dict:
-    if not isinstance(value, dict):
-        raise ConfigError(f"{where} must be a JSON object")
-    return value
+# ------------------------------------------------------------------ helpers
+def _expect_dict(v, where: str) -> dict:
+    if not isinstance(v, dict):
+        raise ConfigError(f"{where} must be an object")
+    return v
 
 
-def _check_keys(data: dict, allowed: set[str], where: str) -> None:
-    unknown = sorted(set(data) - allowed)
+def _check_keys(d: dict, where: str, allowed: set) -> None:
+    unknown = sorted(set(d) - allowed)
     if unknown:
-        raise ConfigError(f"unknown key(s) in {where}: {unknown} (allowed: {sorted(allowed)})")
+        raise ConfigError(f"unknown key(s) in {where}: {', '.join(unknown)}")
 
 
-def _typed(value, expected, where: str):
-    """Strict JSON typing: no bool-as-int, no float-as-int, no numeric strings."""
-    if expected is bool:
-        ok = isinstance(value, bool)
-    elif expected is int:
-        ok = isinstance(value, int) and not isinstance(value, bool)
-    elif expected is float:
-        ok = isinstance(value, (int, float)) and not isinstance(value, bool)
-        value = float(value) if ok else value
-    elif expected is str:
-        ok = isinstance(value, str)
-    elif typing.get_origin(expected) is list:
-        (item,) = typing.get_args(expected)
-        ok = isinstance(value, list)
-        if ok:
-            value = [_typed(v, item, f"{where}[{i}]") for i, v in enumerate(value)]
-    else:  # pragma: no cover - programming error
-        raise TypeError(expected)
-    if not ok:
-        name = getattr(expected, "__name__", str(expected))
-        raise ConfigError(f"{where} must be of type {name}, got {value!r}")
-    return value
+def _typed(v, typ, where: str):
+    """Strict type check; an int is accepted for a float field, a bool never is."""
+    if isinstance(v, bool) and typ is not bool:
+        raise ConfigError(f"{where} must be {typ.__name__}, got a boolean")
+    if typ is float and isinstance(v, int):
+        return float(v)
+    if not isinstance(v, typ):
+        raise ConfigError(f"{where} must be {typ.__name__}, got {type(v).__name__}")
+    return v
 
 
-def _build(cls, raw, where: str):
-    """Instantiate a flat config dataclass from a JSON object, strictly typed."""
-    _expect_dict(raw, where)
-    hints = typing.get_type_hints(cls)
-    _check_keys(raw, {f.name for f in fields(cls)}, where)
-    kwargs = {k: _typed(v, hints[k], f"{where}.{k}") for k, v in raw.items()}
-    return cls(**kwargs)
+def _build(cls, d, where: str):
+    d = _expect_dict(d, where)
+    fields = cls.__dataclass_fields__
+    _check_keys(d, where, set(fields))
+    obj = cls()
+    for k, v in d.items():
+        default = getattr(obj, k)
+        setattr(obj, k, _typed(v, type(default), f"{where}.{k}"))
+    return obj
+
+
+def _period(p, where: str) -> TrafficPeriod:
+    p = _expect_dict(p, where)
+    _check_keys(p, where, {"name", "start_s", "end_s", "rate_per_minute", "mix"})
+    for k in ("start_s", "end_s", "rate_per_minute"):
+        if k not in p:
+            raise ConfigError(f"{where}: missing {k}")
+    return TrafficPeriod(
+        start_s=_typed(p["start_s"], float, f"{where}.start_s"),
+        end_s=_typed(p["end_s"], float, f"{where}.end_s"),
+        rate_per_minute=_typed(p["rate_per_minute"], float, f"{where}.rate_per_minute"),
+        mix=_build(TrafficMix, p.get("mix", {}), f"{where}.mix"),
+        name=_typed(p.get("name", ""), str, f"{where}.name"),
+    )

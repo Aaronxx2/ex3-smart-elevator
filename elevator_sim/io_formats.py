@@ -1,71 +1,121 @@
-"""CSV formats.
+"""CSV files of the contract (sections 11 and 12).
 
-Request list (input)      : id,time,src,target
-Allocation output         : id,time,src,target,elevator,type,boarded,alighted
-  type = CALL -> one line per request, with the allocated elevator
-  type = STOP -> one line per stop; src = target = stop floor, ``id`` empty,
-                 ``boarded`` / ``alighted`` = ';'-separated request ids
-Both files share their first four columns, so the output is "the request list
-plus the allocation plus one line per stop", as asked in the assignment.
+requests.csv : request_id,time_s,src,dst                         sorted by time_s, then request_id
+output.csv   : request_id,time_s,src,dst,elevator_id,event,floor  event = ASSIGN | PICKUP | DROPOFF
+
+UTF-8, comma separator, decimal point; times written with 2 decimals.
+``metrics_from_output`` recomputes the metrics from an output file alone
+(wait = PICKUP - ASSIGN, journey = DROPOFF - ASSIGN), following re-requests
+(``R5-r2`` belongs to the passenger of ``R5``).
 """
 from __future__ import annotations
 
 import csv
+import re
 from pathlib import Path
 
-from .model import Request
+from .contract import ContractError, Request
 
-REQUEST_HEADER = ["id", "time", "src", "target"]
-OUTPUT_HEADER = REQUEST_HEADER + ["elevator", "type", "boarded", "alighted"]
-
-
-def write_requests(requests: list[Request], path: str | Path) -> None:
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", newline="", encoding="utf-8") as fh:
-        w = csv.writer(fh)
-        w.writerow(REQUEST_HEADER)
-        for r in requests:
-            w.writerow([r.id, r.time, r.src, r.dst])
+REQUESTS_HEADER = ["request_id", "time_s", "src", "dst"]
+OUTPUT_HEADER = ["request_id", "time_s", "src", "dst", "elevator_id", "event", "floor"]
+EVENTS = ("ASSIGN", "PICKUP", "DROPOFF")
 
 
-def read_requests(path: str | Path) -> list[Request]:
-    """Read a request list. Raises ValueError naming the problem (missing
-    column, non-integer value with its line number)."""
-    with open(path, newline="", encoding="utf-8") as fh:
-        reader = csv.DictReader(fh)
-        missing = [c for c in REQUEST_HEADER[1:] if c not in (reader.fieldnames or [])]
-        if missing:
-            raise ValueError(f"{path}: missing column(s) {missing}; expected header {','.join(REQUEST_HEADER)}")
-        rows = list(reader)
+def _fmt(t: float) -> str:
+    return f"{t:.2f}"
+
+
+def write_requests(reqs: list[Request], path) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f, lineterminator="\n")
+        w.writerow(REQUESTS_HEADER)
+        for r in reqs:
+            w.writerow([r.request_id, _fmt(r.time_s), r.src, r.dst])
+
+
+def _check_header(header, expected, path) -> None:
+    if header != expected:
+        raise ValueError(f"{path}: the header must be exactly {','.join(expected)} (got {header})")
+
+
+def read_requests(path) -> list[Request]:
+    path = Path(path)
+    with path.open(newline="", encoding="utf-8-sig") as f:
+        rows = list(csv.reader(f))
+    if not rows:
+        raise ValueError(f"{path}: empty file")
+    _check_header(rows[0], REQUESTS_HEADER, path)
     reqs = []
-    for i, row in enumerate(rows):
-        line = i + 2   # 1-based, after the header
+    for n, row in enumerate(rows[1:], start=2):
+        if not row:
+            continue
+        if len(row) != 4:
+            raise ValueError(f"{path}, line {n}: expected 4 values, got {len(row)}")
         try:
-            rid = int(row["id"]) if row.get("id") not in (None, "") else i
-            reqs.append(Request(rid, int(row["time"]), int(row["src"]), int(row["target"])))
-        except (TypeError, ValueError):
-            raise ValueError(f"{path}, line {line}: expected integers, got {dict(row)}") from None
-    reqs.sort(key=lambda r: (r.time, r.id))
+            t = float(row[1])
+            src, dst = int(row[2]), int(row[3])
+        except ValueError:
+            raise ValueError(f"{path}, line {n}: time_s must be a number and src, dst integers") from None
+        try:
+            reqs.append(Request.from_dict({"request_id": row[0], "time_s": t, "src": src, "dst": dst}))
+        except ContractError as exc:
+            raise ValueError(f"{path}, line {n}: {exc}") from None
     return reqs
 
 
-def write_output(result, path: str | Path) -> None:
-    """Merge CALL and STOP lines in chronological order (CALL first within a tick)."""
-    rows = []
-    for p in result.passengers:
-        rows.append((p.time, 0, [p.id, p.time, p.src, p.dst, p.elevator, "CALL", "", ""]))
-    for s in result.stops:
-        rows.append((s.time, 1, ["", s.time, s.floor, s.floor, s.elevator, "STOP",
-                                 ";".join(map(str, s.boarded)), ";".join(map(str, s.alighted))]))
-    rows.sort(key=lambda x: (x[0], x[1]))
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", newline="", encoding="utf-8") as fh:
-        w = csv.writer(fh)
+def write_output(result, path) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f, lineterminator="\n")
         w.writerow(OUTPUT_HEADER)
-        for _, _, row in rows:
-            w.writerow(row)
+        for r in result.rows:
+            w.writerow([r.request_id, _fmt(r.time_s), r.src, r.dst, r.elevator_id, r.event, r.floor])
 
 
-def read_output(path: str | Path) -> list[dict]:
-    with open(path, newline="", encoding="utf-8") as fh:
-        return list(csv.DictReader(fh))
+def read_output(path) -> list[dict]:
+    path = Path(path)
+    with path.open(newline="", encoding="utf-8-sig") as f:
+        reader = csv.reader(f)
+        header = next(reader, None)
+        _check_header(header, OUTPUT_HEADER, path)
+        out = []
+        for n, row in enumerate(reader, start=2):
+            if not row:
+                continue
+            if len(row) != 7 or row[5] not in EVENTS:
+                raise ValueError(f"{path}, line {n}: malformed row {row}")
+            out.append({"request_id": row[0], "time_s": float(row[1]), "src": int(row[2]), "dst": int(row[3]),
+                        "elevator_id": row[4], "event": row[5], "floor": int(row[6])})
+    return out
+
+
+_RETRY = re.compile(r"^(.*)-r\d+$")
+
+
+def metrics_from_output(rows: list[dict]) -> dict:
+    """Per-passenger metrics from the output rows only."""
+    first: dict[str, float] = {}
+    pick: dict[str, float] = {}
+    drop: dict[str, float] = {}
+    for r in rows:
+        rid = r["request_id"]
+        m = _RETRY.match(rid)
+        origin = m.group(1) if m and m.group(1) in first else rid
+        if r["event"] == "ASSIGN":
+            first.setdefault(origin, r["time_s"])
+        elif r["event"] == "PICKUP":
+            pick[origin] = r["time_s"]
+        else:
+            drop[origin] = r["time_s"]
+    journeys = [drop[k] - first[k] for k in drop]
+    waits = [pick[k] - first[k] for k in pick]
+    return {
+        "passengers": len(first),
+        "delivered": len(drop),
+        "avg_wait": sum(waits) / len(waits) if waits else 0.0,
+        "avg_journey": sum(journeys) / len(journeys) if journeys else 0.0,
+        "total_journey": sum(journeys),
+    }

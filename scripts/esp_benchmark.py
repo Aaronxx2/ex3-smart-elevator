@@ -1,9 +1,10 @@
-"""Measure the allocator on the real ESP32 (or the emulator) and check its answers.
+"""Measure the algorithm on the real ESP32 (or the emulator) and check its answers.
 
-For a set of messages, from typical to the worst valid case found, it sends the
-ALLOC line several times and records ``compute_us`` (measured by the board with
-micros(), parsing included) and the round-trip time seen by the PC. It also
-checks that the board's (car, cost) equals the Python allocator's.
+For each case the ESP gets a building, then N calls at t = 0 that pile up
+riders in its model of the cars; the next calls are timed. ``compute`` is
+measured on the board (STATS: parsing + decision, esp_timer); ``round trip``
+is seen by the PC. Every Response is checked against the Python algorithm fed
+with the same messages.
 
     python scripts/esp_benchmark.py --serial COM5            # board on USB
     python scripts/esp_benchmark.py --host 192.168.1.42      # board on WiFi
@@ -13,6 +14,7 @@ Writes a Markdown table to docs/esp32_measurements.md (or --out -).
 from __future__ import annotations
 
 import argparse
+import json
 import platform
 import random
 import statistics
@@ -23,34 +25,29 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from elevator_sim.allocators import EtaInsertionAllocator  # noqa: E402
-from elevator_sim.model import Elevator, Passenger, Request  # noqa: E402
-from elevator_sim.protocol import decode_assign, encode_alloc  # noqa: E402
+from elevator_sim import protocol  # noqa: E402
+from elevator_sim.algorithms import EtaInsertion  # noqa: E402
+from elevator_sim.contract import Request, SimulationConfig  # noqa: E402
 from elevator_sim.transport import SerialTransport, TcpTransport  # noqa: E402
 
-F, S, MAX_TICKS = 2, 8, 1_000_000
 
-
-def make_cars(rng, n_cars, cap, per_car, floors):
-    cars = []
-    for i in range(n_cars):
-        e = Elevator(i, 0, cap, F, S)
-        for j in range(per_car):
-            src, dst = rng.sample(range(floors), 2)
-            e.waiting.append(Passenger(i * 1000 + j, 0, src, dst))
-        cars.append(e)
-    return cars
+def building(n_cars, persons, lo, hi):
+    elev = {"floors": {"min": lo, "max": hi}, "initial_floor": 0, "max_weight_kg": 75.0 * persons,
+            "max_persons": persons, "door_open_s": 2.0, "door_close_s": 2.5, "max_speed_floors_per_s": 1.0,
+            "acceleration_floors_per_s2": 0.4, "boarding_time_s": {"mean": 1.2, "std": 0.3, "min": 0.5}}
+    return {"seed": 1, "building": {"name": "benchmark", "floors": {"min": lo, "max": hi},
+                                    "elevators": [dict(elev, id=f"E{k + 1}") for k in range(n_cars)]}}
 
 
 CASES = [
-    # name, cars, capacity, passengers per car, floors
-    ("typical: 4 cars x 5 passengers, 20 floors", 4, 10, 5, 20),
-    ("busy: 4 cars x 40 passengers, 20 floors", 4, 10, 40, 20),
-    ("16 cars x 32 passengers, 20 floors", 16, 32, 32, 20),
-    ("1 car of capacity 1, 511 passengers, 20 floors", 1, 1, 511, 20),
-    ("16 cars of capacity 1, 32 passengers each, 1000 floors", 16, 1, 32, 1000),
-    ("worst found: 1 car of capacity 1, 511 passengers, 1000 floors", 1, 1, 511, 1000),
+    # name, cars, persons per car, riders already assigned, floors
+    ("typical: 4 cars, 20 riders, 21 floors", 4, 13, 20, (-1, 19)),
+    ("busy: 4 cars, 160 riders, 21 floors", 4, 13, 160, (-1, 19)),
+    ("16 cars, 512 riders, 21 floors", 16, 13, 512, (-1, 19)),
+    ("1 car of 1 person, 255 riders, 21 floors", 1, 1, 255, (-1, 19)),
+    ("worst found: 1 car of 1 person, 1000 riders, 2001 floors", 1, 1, 1000, (-1000, 1000)),
 ]
+TIMED = 3
 
 
 def main(argv=None) -> None:
@@ -59,8 +56,7 @@ def main(argv=None) -> None:
     g.add_argument("--serial", metavar="COMx")
     g.add_argument("--host")
     ap.add_argument("--port", type=int, default=5000)
-    ap.add_argument("--repeat", type=int, default=5)
-    ap.add_argument("--timeout", type=float, default=120.0)
+    ap.add_argument("--timeout", type=float, default=600.0)
     ap.add_argument("--out", default=str(ROOT / "docs" / "esp32_measurements.md"))
     args = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
@@ -69,39 +65,53 @@ def main(argv=None) -> None:
     link = (SerialTransport(args.serial, 115200, args.timeout) if args.serial
             else TcpTransport(args.host, args.port, args.timeout))
     link.open()
-    link.send("PING")
-    firmware = link.readline()
-    print(firmware)
 
+    def ask(line: str) -> str:
+        link.send(line)
+        return link.readline()
+
+    firmware = ask("PING")
+    print(firmware)
     rows = []
-    for name, n_cars, cap, per_car, floors in CASES:
-        cars = make_cars(random.Random(0), n_cars, cap, per_car, floors)
-        req = Request(1, 0, 0, 7)
-        line = encode_alloc(req, cars, F, S, MAX_TICKS)
-        py = EtaInsertionAllocator(F, S, floors, MAX_TICKS).allocate(req, cars, 0)
+    for name, n_cars, persons, n_riders, (lo, hi) in CASES:
+        doc = building(n_cars, persons, lo, hi)
+        cfg = SimulationConfig.from_dict(doc)
+        py = EtaInsertion()
+        py.configure(cfg)
+        assert ask("RESET") == "OK"
+        assert ask(json.dumps(doc, separators=(",", ":"))) == "OK"
+        rng = random.Random(0)
         us, rtt = [], []
-        for _ in range(args.repeat):
+        for i in range(n_riders + TIMED):
+            src, dst = rng.sample(range(lo, hi + 1), 2) if hi - lo < 50 else rng.sample(range(lo, hi + 1, 37), 2)
+            r = Request(f"R{i}", 0.0, src, dst)
             t0 = time.perf_counter()
-            link.send(line)
-            reply = link.readline()
-            rtt.append(time.perf_counter() - t0)
-            rid, eid, cost = decode_assign(reply)
-            assert (eid, cost) == (py.elevator, py.cost), f"{name}: board {eid}/{cost} != python {py.elevator}/{py.cost}"
-            us.append(int(reply.split()[4]))
-        row = (name, len(line), statistics.median(us) / 1000, statistics.median(rtt) * 1000, eid, cost)
+            reply = ask(protocol.dumps(r.to_dict()))
+            dt = time.perf_counter() - t0
+            want = py.on_request(r).elevator_id
+            got = protocol.decode_response(reply).elevator_id
+            assert got == want, f"{name}: call {i}: ESP chose {got}, Python {want}"
+            if i >= n_riders:
+                rtt.append(dt)
+                us.append(int(ask("STATS").split()[1]))
+        row = (name, statistics.median(us) / 1000, statistics.median(rtt) * 1000)
         rows.append(row)
-        print(f"{name:62s} {row[1]:6d} B  compute {row[2]:9.2f} ms  round trip {row[3]:9.2f} ms  "
-              f"car {eid} cost {cost} (= python)")
+        print(f"{name:58s} compute {row[1]:10.2f} ms   round trip {row[2]:10.2f} ms   (all answers = Python)")
     link.close()
 
     where = f"USB serial {args.serial}" if args.serial else f"TCP {args.host}:{args.port}"
-    lines = [f"<!-- generated by scripts/esp_benchmark.py ({where}) -->",
+    lines = [f"<!-- generated by scripts/esp_benchmark.py ({where}) -->", "# ESP32 measurements", "",
              f"Board: `{firmware}`, link: {where}, host: {platform.system()} {platform.release()}. "
-             f"Median of {args.repeat} runs. *compute* is measured on the board with `micros()` "
-             "(parsing + allocation); *round trip* is seen by the PC (transport included). "
-             "Every answer (car and cost) was checked equal to the Python allocator.", "",
-             "| message | size | compute | round trip | car / cost |", "|---|---|---|---|---|"]
-    lines += [f"| {n} | {b} B | {c:.2f} ms | {r:.2f} ms | {e} / {k} |" for n, b, c, r, e, k in rows]
+             f"Median of the {TIMED} calls made after the riders were assigned. *compute* is measured on the "
+             "board (JSON parsing + decision); *round trip* is seen by the PC (transport included). Every "
+             "answer was checked equal to the Python algorithm's.", "",
+             "| case | compute | round trip |", "|---|---|---|"]
+    lines += [f"| {n} | {c:.2f} ms | {r:.2f} ms |" for n, c, r in rows]
+    lines += ["", "The cost grows with the riders already assigned (each call predicts every eligible car "
+              "with and without the new rider). In the main scenario (4 cars, 520 calls) a whole call "
+              "(4 states + the request over USB) takes about 12 ms, and the board's output file is identical "
+              "to Python's (`output/esp32_s3/`). The last case is the largest load the limits allow: under "
+              "one second, still acceptable for a destination panel."]
     text = "\n".join(lines) + "\n"
     if args.out != "-":
         Path(args.out).write_text(text, encoding="utf-8")

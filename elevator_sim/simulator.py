@@ -1,52 +1,99 @@
-"""Discrete-time building simulation (1 tick = 1 second).
+"""Event-driven building simulation in continuous time (seconds, floats).
 
-Each tick ``t``:
-  1. every request with ``time == t`` is allocated (online: the allocator only
-     sees the present state, never the future requests) and given to its car;
-  2. every car executes ``Elevator.step(t)``;
-  3. a frame (positions, loads, doors, waiting people per floor) is recorded
-     for the GUI.
-The run ends when all requests have been delivered (or after max_drain_time).
+The simulator owns the real cars (``Car`` with random boarding times) and talks
+to the algorithm only through contract messages:
+    configure(SimulationConfig) once, then for every call:
+    one ElevatorState per car (time = call time), then the Request -> Response.
+The Response is checked (rule 8) before it is applied.
+
+Event loop: the next event is either the end of a car phase (motion, doors,
+boarding) or the next call; on a tie the car goes first. A rider who could not
+get on a full car makes a new call when the doors close (contract, section 9),
+with the id ``<first id>-r<n>``.
+
+Random values: one standard normal draw per call of the input file, in file
+order, from ``random.Random(seed)``. A rider's boarding time in car k is
+``max(min_k, mean_k + std_k * z)``, so it does not depend on the algorithm and
+every algorithm faces the same riders.
 """
 from __future__ import annotations
 
+import heapq
 import math
+import random
 import time as _time
 from dataclasses import dataclass, field
 from typing import Optional
 
-from .allocators import Allocator
-from .config import SimConfig
-from .model import Building, Passenger, Request, StopEvent
+from .algorithms import Algorithm
+from .car import INF, OPEN, Car, Rider
+from .config import RunConfig
+from .contract import ElevatorState, Request, SimulationConfig
+
+
+class AllocationError(RuntimeError):
+    """The algorithm broke the contract (unknown car, car not serving the floors...)."""
 
 
 @dataclass
 class Frame:
-    t: int
+    t: float
     positions: list[float]
     loads: list[int]
     doors: list[bool]
-    waiting: list[int]          # people waiting per floor
-    waiting_by_car: list[list[int]]  # [floor][car] people waiting for that car
-    states: list[str]           # "doors" | "up" | "down" | "busy" | "idle"
+    states: list[str]
+    waiting: dict          # floor -> list of waiting riders' car indexes
+
+
+@dataclass
+class OutputRow:
+    request_id: str
+    time_s: float
+    src: int
+    dst: int
+    elevator_id: str
+    event: str             # ASSIGN | PICKUP | DROPOFF
+    floor: int
+
+
+@dataclass
+class Trip:
+    """One passenger, from the first call to the arrival (across re-requests)."""
+    request_id: str
+    t_call: float
+    src: int
+    dst: int
+    elevator_id: str = ""
+    t_pick: Optional[float] = None
+    t_drop: Optional[float] = None
+    calls: int = 0
+
+    @property
+    def wait(self) -> float:
+        return self.t_pick - self.t_call
+
+    @property
+    def journey(self) -> float:
+        return self.t_drop - self.t_call
 
 
 @dataclass
 class Metrics:
-    allocator: str
-    requests: int               # requests in the input list
-    delivered: int              # wait/journey statistics are over these only
-    undelivered: int            # > 0 only if max_drain_time cut the run short
+    algorithm: str
+    requests: int
+    delivered: int
+    undelivered: int
+    re_requests: int
     avg_wait: float
     avg_journey: float
     p95_journey: float
-    max_journey: int
-    total_journey: int          # the objective function
-    total_stops: int
-    floors_travelled: int
-    end_time: int
-    allocation_ms_avg: float
-    allocator_stats: dict = field(default_factory=dict)
+    max_journey: float
+    total_journey: float       # the objective
+    stops: int
+    floors_travelled: float
+    end_time: float
+    decision_ms_avg: float
+    algorithm_stats: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return dict(self.__dict__)
@@ -54,117 +101,176 @@ class Metrics:
 
 @dataclass
 class SimulationResult:
-    passengers: list[Passenger]
-    stops: list[StopEvent]
-    frames: list[Frame] = field(default_factory=list)
-    metrics: Optional[Metrics] = None
+    rows: list[OutputRow]
+    trips: list[Trip]
+    frames: list[Frame]
+    metrics: Metrics
+    floors: list[int]
+    car_ids: list[str]
 
 
-def _percentile(values: list[int], q: float) -> float:
+def percentile(values, q: float) -> float:
     if not values:
         return 0.0
     s = sorted(values)
-    k = max(0, math.ceil(q * len(s)) - 1)
-    return float(s[k])
-
-
-class AllocationError(RuntimeError):
-    """An allocator answered with a car that does not exist."""
+    return float(s[max(0, math.ceil(q * len(s)) - 1)])
 
 
 class Simulator:
-    def __init__(self, cfg: SimConfig, requests: list[Request], allocator: Allocator,
-                 record_frames: bool = True):
+    def __init__(self, cfg: SimulationConfig, run: RunConfig, requests: list[Request],
+                 algorithm: Algorithm, record_frames: bool = False):
         self.cfg = cfg
-        self.building = Building.from_config(cfg)
-        self.requests = sorted(requests, key=lambda r: (r.time, r.id))
-        seen: set[int] = set()
-        for r in self.requests:
-            if r.time < 0:
-                raise ValueError(f"invalid request {r}: time must be >= 0")
-            if not self.building.is_valid_request(r):
-                raise ValueError(f"invalid request {r}: floors must be distinct and inside the building")
-            if r.id in seen:
-                raise ValueError(f"duplicate request id {r.id}")
-            seen.add(r.id)
-        self.allocator = allocator
+        self.run_cfg = run
+        self.algorithm = algorithm
         self.record_frames = record_frames
-        self.passengers: list[Passenger] = []
-        self.stops: list[StopEvent] = []
+        seen = set()
+        for i, r in enumerate(requests):
+            cfg.check_request(r)
+            if r.request_id in seen:
+                raise ValueError(f"duplicate request id {r.request_id}")
+            seen.add(r.request_id)
+            if i and (r.time_s, r.request_id) < (requests[i - 1].time_s, requests[i - 1].request_id):
+                raise ValueError(f"requests must be sorted by time_s, then request_id "
+                                 f"({requests[i - 1].request_id} comes before {r.request_id})")
+        self.requests = requests
+        self.ids = seen
+        rng = random.Random(cfg.seed)
+        self.z = {r.request_id: rng.gauss(0.0, 1.0) for r in requests}
+        w = run.simulation.passenger_weight_kg
+        self.cars = [Car(s, s.capacity(w)) for s in cfg.building.elevators]
+        self.log: list = []
+        for c in self.cars:
+            c.log = self.log
+        self.by_id = {c.id: c for c in self.cars}
+        self.floors = list(cfg.building.floors.floors)
+        self.rows: list[OutputRow] = []
+        self.trips: dict[str, Trip] = {}
         self.frames: list[Frame] = []
-        self._alloc_seconds = 0.0
+        self.re_requests = 0
+        self._decision_s = 0.0
+        self._decisions = 0
 
-    def _frame(self, t: int) -> Frame:
-        cars = self.building.elevators
-        by_car = [[0] * len(cars) for _ in range(self.building.floors)]
-        for k, e in enumerate(cars):
-            for p in e.waiting:
-                by_car[p.src][k] += 1
-        return Frame(t, [e.position for e in cars], [e.load for e in cars],
-                     [e.doors_open for e in cars], [sum(row) for row in by_car], by_car,
-                     [e.status for e in cars])
+    # ------------------------------------------------------------ helpers
+    def _state(self, c: Car, t: float) -> ElevatorState:
+        return ElevatorState(c.id, t, c.last_floor(t), tuple(c.queue()), len(c.onboard),
+                             len(c.onboard) * self.run_cfg.simulation.passenger_weight_kg)
 
+    def _frame(self, t: float) -> Frame:
+        waiting: dict = {}
+        for k, c in enumerate(self.cars):
+            for r in c.waiting:
+                waiting.setdefault(r.src, []).append(k)
+        return Frame(t, [c.position(t) for c in self.cars], [len(c.onboard) for c in self.cars],
+                     [c.phase == OPEN for c in self.cars], [c.status for c in self.cars], waiting)
+
+    def _drain_log(self) -> list:
+        out = []
+        for kind, r, t, floor in self.log:
+            trip = self.trips[r.origin or r.rid]
+            if kind == "PICKUP":
+                trip.t_pick = t
+            elif kind == "DROPOFF":
+                trip.t_drop = t
+            if kind == "REJECT":
+                out.append((t, r))
+            else:
+                self.rows.append(OutputRow(r.rid, t, r.src, r.dst, trip.elevator_id, kind, floor))
+        self.log.clear()
+        return out
+
+    def _new_id(self, origin: str) -> str:
+        n = 2
+        while f"{origin}-r{n}" in self.ids:
+            n += 1
+        rid = f"{origin}-r{n}"
+        self.ids.add(rid)
+        return rid
+
+    # ---------------------------------------------------------------- run
     def run(self) -> SimulationResult:
-        cars = self.building.elevators
-        by_id = {e.id: e for e in cars}
-        last_call = self.requests[-1].time if self.requests else 0
-        horizon = last_call + self.cfg.simulation.max_drain_time
-        i, t = 0, 0
-        if self.record_frames:
-            self.frames.append(self._frame(-1))
+        self.algorithm.configure(self.cfg)
+        calls: list = []            # heap of (time, seq, Request, origin)
+        seq = 0
+        for r in self.requests:
+            heapq.heappush(calls, (r.time_s, seq, r, r.request_id))
+            seq += 1
+            self.trips[r.request_id] = Trip(r.request_id, r.time_s, r.src, r.dst)
+        last_call = self.requests[-1].time_s if self.requests else 0.0
+        horizon = last_call + self.run_cfg.simulation.max_drain_s
+        dt = self.run_cfg.simulation.frame_interval_s
+        frame_k = 0
+        end = 0.0
         while True:
-            while i < len(self.requests) and self.requests[i].time <= t:
-                r = self.requests[i]
-                start = _time.perf_counter()
-                decision = self.allocator.allocate(r, cars, t)
-                self._alloc_seconds += _time.perf_counter() - start
-                car = by_id.get(decision.elevator)
-                if car is None:
-                    raise AllocationError(f"allocator '{self.allocator.name}' chose car "
-                                          f"{decision.elevator!r} for request {r.id}; "
-                                          f"valid cars are {sorted(by_id)}")
-                p = Passenger.from_request(r)
-                car.assign(p)
-                self.passengers.append(p)
-                i += 1
-            for e in cars:
-                ev = e.step(t)
-                if ev is not None:
-                    self.stops.append(ev)
+            car = min(self.cars, key=lambda c: c.t_end)       # first car on ties
+            t_call = calls[0][0] if calls else INF
+            t_next = min(car.t_end, t_call)
+            if t_next == INF or t_next > horizon:
+                break
             if self.record_frames:
-                self.frames.append(self._frame(t))
-            t += 1
-            if i >= len(self.requests) and not any(e.has_work for e in cars):
-                break
-            if t > horizon:
-                break
-        result = SimulationResult(self.passengers, self.stops, self.frames)
-        result.metrics = self._metrics(t)
-        return result
+                while frame_k * dt < t_next:
+                    self.frames.append(self._frame(frame_k * dt))
+                    frame_k += 1
+            end = t_next
+            if car.t_end <= t_call:
+                car.fire()
+                for t, r in self._drain_log():
+                    origin = r.origin or r.rid
+                    rid = self._new_id(origin)
+                    self.re_requests += 1
+                    heapq.heappush(calls, (t, seq, Request(rid, t, r.src, r.dst), origin))
+                    seq += 1
+                continue
+            _, _, req, origin = heapq.heappop(calls)
+            self._allocate(req, origin)
+        if self.record_frames:
+            self.frames.append(self._frame(end))
+        return SimulationResult(self.rows, list(self.trips.values()), self.frames, self._metrics(end),
+                                self.floors, [c.id for c in self.cars])
 
-    def _metrics(self, end_time: int) -> Metrics:
-        done = [p for p in self.passengers if p.alight_time is not None]
-        journeys = [p.journey_time for p in done]
-        waits = [p.wait_time for p in self.passengers if p.board_time is not None]
-        n = len(self.passengers)
+    def _allocate(self, req: Request, origin: str) -> None:
+        t = req.time_s
+        start = _time.perf_counter()
+        for c in self.cars:
+            self.algorithm.on_state(self._state(c, t))
+        resp = self.algorithm.on_request(req)
+        self._decision_s += _time.perf_counter() - start
+        self._decisions += 1
+        try:
+            spec = self.cfg.check_response(req, resp)
+        except ValueError as exc:
+            raise AllocationError(f"algorithm '{self.algorithm.name}': {exc}") from None
+        car = self.by_id[spec.id]
+        trip = self.trips[origin]
+        trip.elevator_id = car.id
+        trip.calls += 1
+        self.rows.append(OutputRow(req.request_id, t, req.src, req.dst, car.id, "ASSIGN", req.src))
+        bt = spec.boarding_time_s.sample(self.z[origin])
+        car.assign(Rider(req.request_id, req.src, req.dst, bt, trip.t_call, origin), t)
+        self._drain_log()
+
+    def _metrics(self, end: float) -> Metrics:
+        done = [p for p in self.trips.values() if p.t_drop is not None]
+        journeys = [p.journey for p in done]
+        waits = [p.wait for p in self.trips.values() if p.t_pick is not None]
         return Metrics(
-            allocator=self.allocator.name,
+            algorithm=self.algorithm.name,
             requests=len(self.requests),
             delivered=len(done),
             undelivered=len(self.requests) - len(done),
+            re_requests=self.re_requests,
             avg_wait=round(sum(waits) / len(waits), 2) if waits else 0.0,
             avg_journey=round(sum(journeys) / len(journeys), 2) if journeys else 0.0,
-            p95_journey=_percentile(journeys, 0.95),
-            max_journey=max(journeys) if journeys else 0,
-            total_journey=sum(journeys),
-            total_stops=len(self.stops),
-            floors_travelled=sum(e.floors_travelled for e in self.building.elevators),
-            end_time=end_time,
-            allocation_ms_avg=round(1000 * self._alloc_seconds / n, 3) if n else 0.0,
-            allocator_stats=self.allocator.stats(),
+            p95_journey=round(percentile(journeys, 0.95), 2),
+            max_journey=round(max(journeys), 2) if journeys else 0.0,
+            total_journey=round(sum(journeys), 2),
+            stops=sum(c.stops for c in self.cars),
+            floors_travelled=round(sum(c.distance for c in self.cars), 2),
+            end_time=round(end, 2),
+            decision_ms_avg=round(1000 * self._decision_s / self._decisions, 3) if self._decisions else 0.0,
+            algorithm_stats=self.algorithm.stats(),
         )
 
 
-def simulate(cfg: SimConfig, requests: list[Request], allocator: Allocator,
-             record_frames: bool = True) -> SimulationResult:
-    return Simulator(cfg, requests, allocator, record_frames).run()
+def simulate(cfg: SimulationConfig, run: RunConfig, requests: list[Request], algorithm: Algorithm,
+             record_frames: bool = False) -> SimulationResult:
+    return Simulator(cfg, run, requests, algorithm, record_frames).run()

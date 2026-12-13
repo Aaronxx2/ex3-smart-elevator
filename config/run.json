@@ -1,0 +1,22 @@
+{
+  "name": "office-tower-morning-to-evening",
+  "traffic": {
+    "duration_s": 3600,
+    "periods": [
+      {"name": "morning up-peak",   "start_s": 0,    "end_s": 1200, "rate_per_minute": 10, "mix": {"up": 0.85, "down": 0.05, "inter": 0.10}},
+      {"name": "mid-day",           "start_s": 1200, "end_s": 2400, "rate_per_minute": 5,  "mix": {"up": 0.35, "down": 0.35, "inter": 0.30}},
+      {"name": "evening down-peak", "start_s": 2400, "end_s": 3600, "rate_per_minute": 10, "mix": {"up": 0.05, "down": 0.85, "inter": 0.10}}
+    ]
+  },
+  "simulation": {
+    "algorithm": "eta",
+    "max_drain_s": 3600,
+    "passenger_weight_kg": 75,
+    "frame_interval_s": 0.5
+  },
+  "esp": {
+    "host": "127.0.0.1",
+    "port": 5000,
+    "timeout_s": 2.0
+  }
+}

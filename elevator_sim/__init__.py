@@ -1,2 +1,2 @@
-"""Smart elevator allocation system: simulator, allocators, ESP32 link."""
-__version__ = "1.0.0"
+"""Smart elevator allocation system: simulator, algorithms, ESP32 link (shared class contract)."""
+__version__ = "2.0.0"

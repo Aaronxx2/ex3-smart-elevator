@@ -1,29 +1,30 @@
 """Software-in-the-loop tests with the ESP32 emulator.
 
-The emulator is built with g++ from the *firmware's* allocator sources and runs
-behind the same TCP protocol as the board. No real hardware is involved: this
-checks the C++ port and the PC <-> ESP link, not the ESP32 itself.
-Skipped if g++ is not installed.
+The emulator is built with g++ from the *firmware's* algorithm sources
+(esp32/firmware/lib/allocator) and serves the same line protocol as the board.
+It checks the C++ port and the PC <-> ESP link, not the ESP32 hardware (that
+one is checked by hand, see docs/06_testing_strategy.md). Skipped without g++.
 """
+import json
 import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
-from pathlib import Path
 
 import pytest
 
-from elevator_sim.allocators import RemoteAllocator, make_allocator
+from elevator_sim import protocol
+from elevator_sim.algorithms import make_algorithm
+from elevator_sim.contract import SimulationConfig
 from elevator_sim.generator import generate_requests
-from elevator_sim.model import Elevator, Passenger, Request
-from elevator_sim.protocol import (MAX_PASSENGERS, ProtocolError, SnapshotTooLarge, check_limits,
-                                   decode_assign, encode_alloc)
+from elevator_sim.protocol import ProtocolError
 from elevator_sim.simulator import simulate
-from tests.conftest import make_cfg
+from tests.conftest import ROOT, building_dict, elevator, make_cfg, make_run
 
-ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "esp32" / "firmware" / "lib" / "allocator"
+SOURCES = ["json.cpp", "contract.cpp", "car.cpp", "dispatcher.cpp"]
 
 
 def free_port() -> int:
@@ -37,9 +38,9 @@ def emulator_exe(tmp_path_factory):
     if shutil.which("g++") is None:
         pytest.skip("g++ not installed")
     exe = tmp_path_factory.mktemp("emu") / ("esp_emulator" + (".exe" if sys.platform == "win32" else ""))
-    cmd = ["g++", "-std=c++17", "-O2", "-Wall", "-Wextra", f"-I{LIB}",
-           str(ROOT / "esp32" / "emulator" / "esp_emulator.cpp"), str(LIB / "allocator.cpp"), "-o", str(exe)]
-    cmd += ["-static", "-lws2_32"] if sys.platform == "win32" else ["-lpthread"]
+    cmd = ["g++", "-std=c++17", "-O2", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror", f"-I{LIB}",
+           str(ROOT / "esp32" / "emulator" / "esp_emulator.cpp")] + [str(LIB / s) for s in SOURCES]
+    cmd += ["-o", str(exe)] + (["-static", "-lws2_32"] if sys.platform == "win32" else ["-lpthread"])
     subprocess.run(cmd, check=True)
     return exe
 
@@ -56,15 +57,15 @@ def start_emulator(exe, port):
         except OSError:
             time.sleep(0.05)
     proc.kill()
-    pytest.fail(f"emulator did not accept connections on port {port} within 10 s")
+    pytest.fail("emulator did not start")
 
 
 def stop(proc):
     proc.kill()
-    proc.wait()
+    proc.wait(timeout=5)
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def emulator(emulator_exe):
     port = free_port()
     proc = start_emulator(emulator_exe, port)
@@ -72,166 +73,201 @@ def emulator(emulator_exe):
     stop(proc)
 
 
-def raw_exchange(port, payload: bytes) -> str:
-    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
-        s.sendall(payload)
-        buf = b""
-        while not buf.endswith(b"\n"):
-            chunk = s.recv(4096)
-            if not chunk:
-                break
-            buf += chunk
-    return buf.decode().strip()
+def remote_run(port, **esp):
+    return make_run(esp={"port": port, "timeout_s": 5.0, **esp})
 
 
-# ------------------------------------------------------------------ protocol
-def test_protocol_encoding_keeps_fifo_order():
-    e = Elevator(1, 3, 4, 2, 8)
-    e.assign(Passenger(5, 0, 3, 7))
-    e.assign(Passenger(1, 0, 3, 8))        # later call with a smaller id: must stay 2nd
-    e.onboard.append(Passenger(2, 0, 0, 9))
-    line = encode_alloc(Request(9, 10, 4, 0), [e], 2, 8, 1000)
-    assert line == "ALLOC 9 4 0 2 8 1000 1 1 3 0 0 0 4 3 2 0 9 1 5 3 7 0 1 3 8 0"
-    assert decode_assign("ASSIGN 9 1 42 17") == (9, 1, 42)
-    with pytest.raises(ProtocolError):
-        decode_assign("ERR bad header")
-    with pytest.raises(ProtocolError):
-        decode_assign("hello")
+class Raw:
+    """Line-by-line conversation with the emulator."""
+
+    def __init__(self, port):
+        self.sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        self.f = self.sock.makefile("rb")
+
+    def __call__(self, line) -> str:
+        if not isinstance(line, str):
+            line = protocol.dumps(line)
+        self.sock.sendall(line.encode() + b"\n")
+        return self.f.readline().decode().strip()
+
+    def close(self):
+        self.sock.close()
 
 
-# ------------------------------------------------------- C++ == Python decisions
-@pytest.mark.parametrize("seed", [1, 2, 3])
-def test_esp_decisions_identical_to_python(emulator, seed):
-    cfg = make_cfg(esp={"port": emulator, "fallback": False}, elevators={"count": 3, "capacity": 3})
-    reqs = generate_requests(cfg, seed=seed)
-    local = simulate(cfg, reqs, make_allocator("eta", cfg), record_frames=False)
-    remote_alloc = make_allocator("remote", cfg)
-    assert isinstance(remote_alloc, RemoteAllocator)
+# ------------------------------------------------------------------ parity
+def parity_cases():
+    noisy = [elevator("A", boarding_time_s={"mean": 1.2, "std": 0.4, "min": 0.3}),
+             elevator("B", [0, 5, 6, 7, 8, 9], initial_floor=5, max_speed_floors_per_s=1.6,
+                      boarding_time_s={"mean": 1.0, "std": 0.3, "min": 0.4}),
+             elevator("C", max_persons=2, max_weight_kg=200)]
+    return [
+        ("main building", SimulationConfig.load(ROOT / "config" / "building.json"), make_run().traffic, 1),
+        ("contract example", SimulationConfig.load(ROOT / "contract" / "example.config.json"), None, 2),
+        ("random boarding, skip floors, tiny car", SimulationConfig.from_dict(building_dict(noisy)), None, 3),
+    ]
+
+
+@pytest.mark.parametrize("name, cfg, _traffic, seed", parity_cases(), ids=lambda x: x if isinstance(x, str) else "")
+def test_esp_decisions_identical_to_python(emulator, name, cfg, _traffic, seed):
+    """Same messages in -> same Responses out, bit for bit, including the twin
+    re-alignments (random boarding) and re-requests (full car)."""
+    run = remote_run(emulator, fallback=False)
+    run.traffic.periods[0].rate_per_minute = 14
+    reqs = generate_requests(cfg, run, seed)
+    remote = make_algorithm("remote", run)
     try:
-        remote = simulate(cfg, reqs, remote_alloc, record_frames=False)
+        r = simulate(cfg, run, reqs, remote)
     finally:
-        remote_alloc.close()
-    assert [p.elevator for p in local.passengers] == [p.elevator for p in remote.passengers]
-    assert local.metrics.total_journey == remote.metrics.total_journey
-    assert remote_alloc.stats()["round_trips"] == len(reqs)
+        remote.close()
+    local = simulate(cfg, run, reqs, make_algorithm("eta"))
+    assert r.rows == local.rows
+    st = remote.stats()
+    assert st["fallbacks"] == 0 and st["over_limit"] == 0 and st["round_trips"] == local.metrics.requests + local.metrics.re_requests
 
 
-def test_identical_when_ids_are_not_chronological(emulator):
-    """Regression (review bug 2): ids in reverse call order + full cars used to make
-    the C++ board passengers in a different order than Python."""
-    cfg = make_cfg(esp={"port": emulator, "fallback": False},
-                   elevators={"count": 2, "capacity": 2, "initial_floors": [9, 9]})
-    # the cars start at the top: lobby calls (one per second, ids DEcreasing) pile up
-    # before a car arrives, so the boarding order at the lobby decides who rides first
-    dsts = [9, 2, 7, 4, 8, 3, 6, 5]
-    reqs = [Request(1000 - i, i, 0, dsts[i % 8]) for i in range(16)]
-    local = simulate(cfg, reqs, make_allocator("eta", cfg), record_frames=False)
-    remote_alloc = make_allocator("remote", cfg)
+# ----------------------------------------------------------- protocol
+def test_protocol_conversation(emulator):
+    raw = Raw(emulator)
     try:
-        remote = simulate(cfg, reqs, remote_alloc, record_frames=False)
+        assert raw("PING").startswith("PONG esp32-elevator-allocator/")
+        assert raw({"request_id": "R1", "time_s": 0, "src": 0, "dst": 3}).startswith("ERR not configured")
+        cfg = building_dict([elevator("A"), elevator("HIGH", [0, 8, 9])])
+        assert raw(cfg) == "OK"
+        assert raw({"elevator_id": "A", "time_s": 0, "floor": 0, "queue": []}) == "OK"
+        assert json.loads(raw({"request_id": "R1", "time_s": 0.5, "src": 0, "dst": 3})) == \
+            {"request_id": "R1", "elevator_id": "A"}
+        assert json.loads(raw({"request_id": "R2", "time_s": 0.5, "src": 0, "dst": 9}))["elevator_id"] in ("A", "HIGH")
+        assert raw("STATS").startswith("STATS ")
     finally:
-        remote_alloc.close()
-    assert [p.elevator for p in local.passengers] == [p.elevator for p in remote.passengers]
-    assert local.metrics.total_journey == remote.metrics.total_journey
+        raw.close()
 
 
-def test_same_cost_for_a_full_car_with_unordered_ids(emulator):
-    """Two people wait at the same floor for a 1-seat car; the one who called
-    first (larger id) must board first on both sides."""
-    from elevator_sim.allocators import EtaInsertionAllocator
-    e = Elevator(0, 0, 1, 2, 8)
-    e.assign(Passenger(9, 0, 0, 9))   # called first, goes far
-    e.assign(Passenger(3, 1, 0, 1))   # called later, smaller id, goes near
-    req = Request(10, 0, 2, 5)        # id 10, at t=0, from floor 2 to floor 5
-    py_cost = EtaInsertionAllocator(2, 8, 10).marginal_cost(e, req)
-    reply = raw_exchange(emulator, (encode_alloc(req, [e], 2, 8, 100000) + "\n").encode())
-    assert decode_assign(reply) == (10, 0, py_cost)
-
-
-# ------------------------------------------------------------- C++ validation
-@pytest.mark.parametrize("line", [
-    "ALLOC",                                                   # (blank lines are ignored: keep-alive)
-    "FOO",
-    "ALLOC 1 2",
-    "ALLOC 1 0 5 0 8 1000 1 0 0 0 0 0 4 0",                    # floor_travel_time = 0
-    "ALLOC 1 0 5 2 8 1000000000000000 1 0 0 0 0 0 4 0",        # absurd max_ticks
-    "ALLOC 1 0 5 2 8 1000 0",                                  # no car
-    "ALLOC 1 0 5 2 8 1000 17" + " 0 0 0 0 0 4 0" * 17,         # too many cars
-    "ALLOC 1 3 3 2 8 1000 1 0 0 0 0 0 4 0",                    # src == dst
-    "ALLOC 1 0 5 2 8 1000 1 0 0 7 0 0 4 0",                    # dir = 7
-    "ALLOC 1 0 5 2 8 1000 1 0 0 0 5 0 4 0",                    # moving_left > F
-    "ALLOC 1 0 5 2 8 1000 1 0 0 0 1 0 4 0",                    # moving without direction
-    "ALLOC 1 0 5 2 8 1000 1 0 0 0 0 0 0 0",                    # capacity 0
-    "ALLOC 1 0 5 2 8 1000 1 0 0 0 0 0 4 600",                  # 600 passengers announced
-    "ALLOC 1 0 5 2 8 1000 1 0 0 0 0 0 1 2 1 0 3 1 2 0 4 1",    # 2 on board, capacity 1
-    "ALLOC 1 0 5 2 8 1000 2 0 0 0 0 0 4 0 0 1 0 0 0 4 0",      # duplicate car id
-    "ALLOC 1 0 5 2 8 1000 1 0 0 0 0 0 4 0 999",                # trailing data
+@pytest.mark.parametrize("line, err", [
+    ("{", "bad JSON"),
+    ("[1,2]", "expected a JSON object"),
+    ('{"request_id":"R9","time_s":1,"src":0,"dst":3,"vip":true}', "unknown key"),
+    ('{"request_id":"R9","time_s":-1,"src":0,"dst":3}', ">="),
+    ('{"request_id":"R9","time_s":1,"src":0,"dst":3.5}', "integer"),
+    ('{"request_id":"R9","time_s":1,"src":0,"dst":0}', "equal"),
+    ('{"request_id":"R9","time_s":1,"src":1,"dst":15}', "no elevator"),
+    ('{"elevator_id":"Z","time_s":1,"floor":0,"queue":[]}', "unknown elevator"),
+    ('{"elevator_id":"A","time_s":1,"floor":0,"queue":[1,"x"]}', "integer"),
+    ('{"seed":1,"building":{"name":"x","floors":{"min":3,"max":1},"elevators":[]}}', "max must be >= min"),
+    ("HELLO", "unknown command"),
 ])
-def test_malformed_messages_get_err_and_server_survives(emulator, line):
-    assert raw_exchange(emulator, (line + "\n").encode()).startswith("ERR")
-    assert raw_exchange(emulator, b"PING\n").startswith("PONG")
+def test_malformed_messages_get_err_and_the_state_survives(emulator, line, err):
+    raw = Raw(emulator)
+    try:
+        assert raw(building_dict([elevator("A"), elevator("HIGH", [0, 8, 9])])) == "OK"
+        reply = raw(line)
+        assert reply.startswith("ERR") and err in reply
+        assert json.loads(raw({"request_id": "OK1", "time_s": 2, "src": 0, "dst": 3}))["elevator_id"] == "A"
+    finally:
+        raw.close()
+
+
+def test_invalid_config_rules_are_refused(emulator):
+    raw = Raw(emulator)
+    try:
+        for d, err in [
+            (building_dict([elevator("A"), elevator("A")]), "duplicate"),
+            (building_dict([elevator("A", {"min": 0, "max": 15})]), "outside"),
+            (building_dict([elevator("A", [0, 5], initial_floor=3)]), "initial_floor"),
+            (building_dict([elevator("A", boarding_time_s={"mean": 1, "std": 0, "min": 2})]), "min > mean"),
+            ({**building_dict(), "extra": 1}, "unknown key"),
+        ]:
+            reply = raw(d)
+            assert reply.startswith("ERR") and err in reply, (err, reply)
+    finally:
+        raw.close()
 
 
 def test_over_long_line_is_rejected_without_hanging(emulator):
-    reply = raw_exchange(emulator, b"ALLOC " + b"1 " * 20000 + b"\n")
-    assert reply == "ERR line too long"
-    assert raw_exchange(emulator, b"PING\n").startswith("PONG")
+    raw = Raw(emulator)
+    try:
+        assert raw("{" + " " * 20000 + "}") == "ERR line too long"
+        assert raw("PING").startswith("PONG")
+    finally:
+        raw.close()
 
 
-# ------------------------------------------------------ link robustness (bug 4)
-def test_unreachable_esp_falls_back_to_local_decisions(cfg):
-    cfg = make_cfg(esp={"port": free_port(), "timeout_s": 0.3, "retries": 0, "retry_interval_s": 60.0})
-    reqs = generate_requests(cfg)
-    alloc = make_allocator("remote", cfg)
-    res = simulate(cfg, reqs, alloc, record_frames=False)
-    local = simulate(cfg, reqs, make_allocator("eta", cfg), record_frames=False)
-    assert alloc.stats()["fallbacks"] == len(reqs)
-    assert res.metrics.total_journey == local.metrics.total_journey
+# ------------------------------------------------------------ robustness
+def test_unreachable_esp_falls_back_to_local_decisions():
+    cfg = make_cfg()
+    run = make_run(esp={"port": free_port(), "timeout_s": 0.3, "retries": 0, "retry_interval_s": 60.0})
+    reqs = generate_requests(cfg, run)
+    alg = make_algorithm("remote", run)
+    res = simulate(cfg, run, reqs, alg)
+    assert alg.stats()["fallbacks"] == len(reqs)
+    assert res.rows == simulate(cfg, run, reqs, make_algorithm("eta")).rows
 
 
 def test_unreachable_esp_without_fallback_raises():
-    cfg = make_cfg(esp={"port": free_port(), "timeout_s": 0.3, "retries": 0, "fallback": False})
-    alloc = make_allocator("remote", cfg)
+    run = make_run(esp={"port": free_port(), "timeout_s": 0.3, "retries": 0, "fallback": False})
     with pytest.raises(ConnectionError):
-        simulate(cfg, generate_requests(cfg), alloc, record_frames=False)
+        simulate(make_cfg(), run, generate_requests(make_cfg(), run), make_algorithm("remote", run))
+
+
+def test_lost_connection_keeps_the_esp_state(emulator):
+    """The link drops mid-run but the board stays up: on reconnection the PC
+    sends the same config, the ESP keeps its model, decisions stay identical."""
+    cfg = make_cfg()
+    run = remote_run(emulator, fallback=False)
+    reqs = generate_requests(cfg, run)
+    alg = make_algorithm("remote", run)
+    original = alg.on_request
+    calls = {"n": 0}
+
+    def flaky(r):
+        calls["n"] += 1
+        if calls["n"] == len(reqs) // 2:
+            alg._drop()
+        return original(r)
+
+    alg.on_request = flaky
+    try:
+        res = simulate(cfg, run, reqs, alg)
+    finally:
+        alg.close()
+    assert alg.stats()["reconnects"] >= 1
+    assert res.rows == simulate(cfg, run, reqs, make_algorithm("eta")).rows
 
 
 def test_esp_reboot_mid_run_is_survived(emulator_exe):
-    """Kill the board in the middle of a run, restart it: the simulation completes,
-    reconnects, and all decisions still equal the local ones (stateless protocol)."""
+    """The board reboots mid-run and loses its memory: the PC reconnects and
+    resends the config; the state reports rebuild the ESP's model (phantom
+    riders for stops it cannot explain). Every passenger still arrives."""
     port = free_port()
     proc = start_emulator(emulator_exe, port)
-    cfg = make_cfg(esp={"port": port, "timeout_s": 1.0, "retries": 3, "retry_interval_s": 0.0})
-    reqs = generate_requests(cfg)
-    alloc = make_allocator("remote", cfg)
+    cfg = make_cfg()
+    run = make_run(esp={"port": port, "timeout_s": 2.0, "retries": 3, "fallback": False})
+    reqs = generate_requests(cfg, run)
+    alg = make_algorithm("remote", run)
+    original = alg.on_request
     calls = {"n": 0}
-    original = alloc._remote_decision
 
-    def flaky(request, elevators):
+    def flaky(r):
         nonlocal proc
         calls["n"] += 1
         if calls["n"] == len(reqs) // 2:
-            stop(proc)                       # board reboots...
-            proc = start_emulator(emulator_exe, port)   # ...and comes back
-        return original(request, elevators)
+            stop(proc)
+            proc = start_emulator(emulator_exe, port)
+        return original(r)
 
-    alloc._remote_decision = flaky
+    alg.on_request = flaky
     try:
-        res = simulate(cfg, reqs, alloc, record_frames=False)
+        res = simulate(cfg, run, reqs, alg)
     finally:
-        alloc.close()
+        alg.close()
         stop(proc)
-    local = simulate(cfg, reqs, make_allocator("eta", cfg), record_frames=False)
-    assert alloc.stats()["reconnects"] >= 1
-    assert alloc.stats()["fallbacks"] == 0
-    assert res.metrics.total_journey == local.metrics.total_journey
+    assert alg.stats()["reconnects"] >= 1 and alg.stats()["fallbacks"] == 0
+    assert res.metrics.delivered == len(reqs)
 
 
-class _FakeEsp:
-    """Tiny TCP server answering every line with a fixed reply."""
+class FakeEsp:
+    """TCP server answering OK to everything and a fixed reply to requests."""
 
     def __init__(self, reply: str):
-        import threading
         self.srv = socket.socket()
         self.srv.bind(("127.0.0.1", 0))
         self.srv.listen(1)
@@ -244,10 +280,13 @@ class _FakeEsp:
             while True:
                 conn, _ = self.srv.accept()
                 with conn:
-                    f = conn.makefile("rb")
-                    for line in f:
-                        rid = line.split()[1].decode() if line.startswith(b"ALLOC") else "0"
-                        conn.sendall(self.reply.format(rid=rid).encode() + b"\n")
+                    for line in conn.makefile("rb"):
+                        msg = line.decode().strip()
+                        if msg.startswith("{") and '"src"' in msg:
+                            rid = json.loads(msg)["request_id"]
+                            conn.sendall(self.reply.replace("RID", rid).encode() + b"\n")
+                        else:
+                            conn.sendall(b"OK\n")
         except OSError:
             pass
 
@@ -255,69 +294,50 @@ class _FakeEsp:
         self.srv.close()
 
 
-@pytest.mark.parametrize("reply", ["ASSIGN {rid} 99 0 1", "ASSIGN 123456 0 0 1", "ERR boom", "garbage",
-                                   "ASSIGN x 0 0", "ASSIGN {rid} 0.5 0", "ASSIGN", "éé"])
+@pytest.mark.parametrize("reply", [
+    '{"request_id":"RID","elevator_id":"Z"}',            # unknown car
+    '{"request_id":"other","elevator_id":"A"}',          # wrong request
+    '{"request_id":"RID","elevator_id":"A","x":1}',      # extra key
+    '{"request_id":"RID"}',                              # missing key
+    "ERR boom", "garbage", "",
+])
 def test_bad_esp_replies_are_detected(reply):
-    fake = _FakeEsp(reply)
+    fake = FakeEsp(reply)
     try:
-        cfg = make_cfg(esp={"port": fake.port, "fallback": False})
-        alloc = make_allocator("remote", cfg)
-        with pytest.raises(ProtocolError):
-            simulate(cfg, [Request(0, 0, 0, 5)], alloc, record_frames=False)
-        alloc.close()
-        cfg = make_cfg(esp={"port": fake.port, "fallback": True})
-        alloc = make_allocator("remote", cfg)
-        res = simulate(cfg, [Request(0, 0, 0, 5)], alloc, record_frames=False)
-        assert res.metrics.delivered == 1 and alloc.stats()["fallbacks"] == 1
-        alloc.close()
+        cfg = make_cfg()
+        run = make_run(esp={"port": fake.port, "timeout_s": 1.0, "retries": 0, "fallback": False})
+        with pytest.raises((ProtocolError, ConnectionError)):
+            simulate(cfg, run, generate_requests(cfg, run)[:3], make_algorithm("remote", run))
+        run = make_run(esp={"port": fake.port, "timeout_s": 1.0, "retries": 0, "retry_interval_s": 0.0})
+        alg = make_algorithm("remote", run)
+        reqs = generate_requests(cfg, run)[:5]
+        res = simulate(cfg, run, reqs, alg)
+        assert alg.stats()["fallbacks"] == 5 and res.metrics.delivered == 5
     finally:
         fake.close()
 
 
-# ------------------------------------------- traffic beyond the ESP message size
-OVERLOAD = dict(building={"floors": 3}, elevators={"count": 2, "capacity": 200})
-
-
-def overload_requests(n=560):
-    """A burst far beyond what 2 cars can absorb at once: the number of people
-    in the system climbs above MAX_PASSENGERS (kept small: 3 floors, big cars)."""
-    return [Request(i, i // 140, 0, 1 + i % 2) for i in range(n)]
-
-
-def test_check_limits():
-    cars = [Elevator(0, 0, 4, 2, 8)]
-    for i in range(MAX_PASSENGERS):
-        cars[0].waiting.append(Passenger(i, 0, 0, 3))
-    check_limits(cars, "ALLOC")
-    cars[0].waiting.append(Passenger(999, 0, 0, 3))
-    with pytest.raises(SnapshotTooLarge):
-        check_limits(cars, "ALLOC")
-    with pytest.raises(SnapshotTooLarge):
-        check_limits([], "x" * 20000)
-
-
-def test_oversized_snapshots_are_decided_locally_and_counted_apart(emulator):
-    """Review 2, point 1: an overloaded building used to send messages the ESP
-    rejects (ERR too many passengers), mixed up with link failures."""
-    cfg = make_cfg(esp={"port": emulator}, **OVERLOAD)
-    reqs = overload_requests()
-    alloc = make_allocator("remote", cfg)
+def test_answer_for_a_car_that_does_not_serve_the_floors_is_refused():
+    fake = FakeEsp('{"request_id":"RID","elevator_id":"LOW"}')
     try:
-        res = simulate(cfg, reqs, alloc, record_frames=False)
+        cfg = make_cfg([elevator("LOW", [0, 1, 2]), elevator("ALL")])
+        run = make_run(esp={"port": fake.port, "timeout_s": 1.0, "retries": 0, "fallback": False})
+        from elevator_sim.contract import Request
+        with pytest.raises(ProtocolError, match="invalid answer"):
+            simulate(cfg, run, [Request("R1", 0.0, 0, 9)], make_algorithm("remote", run))
     finally:
-        alloc.close()
-    stats = alloc.stats()
-    assert stats["over_limit"] > 0 and stats["fallbacks"] == 0
-    assert stats["round_trips"] + stats["over_limit"] == len(reqs)
-    local = simulate(cfg, reqs, make_allocator("eta", cfg), record_frames=False)
-    assert res.metrics.total_journey == local.metrics.total_journey
+        fake.close()
 
 
-def test_oversized_snapshot_without_fallback_raises(emulator):
-    cfg = make_cfg(esp={"port": emulator, "fallback": False}, **OVERLOAD)
-    alloc = make_allocator("remote", cfg)
+def test_over_limit_calls_are_decided_locally(emulator, monkeypatch):
+    monkeypatch.setattr(protocol, "MAX_RIDERS", 3)
+    cfg = make_cfg()
+    run = remote_run(emulator)
+    reqs = generate_requests(cfg, run)
+    alg = make_algorithm("remote", run)
     try:
-        with pytest.raises(SnapshotTooLarge):
-            simulate(cfg, overload_requests(), alloc, record_frames=False)
+        res = simulate(cfg, run, reqs, alg)
     finally:
-        alloc.close()
+        alg.close()
+    assert alg.stats()["over_limit"] > 0 and alg.stats()["fallbacks"] == 0
+    assert res.metrics.delivered == len(reqs)

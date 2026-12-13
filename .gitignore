@@ -10,3 +10,4 @@ esp32/firmware/src/wifi_secrets.h
 build/
 ci_output/
 data/ci_requests.csv
+data/ci_example.csv

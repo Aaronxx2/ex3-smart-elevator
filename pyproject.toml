@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ex3-smart-elevator"
-version = "1.1.0"
-description = "Online destination-dispatch elevator allocation: simulator, ETA allocator, ESP32 link"
+version = "2.0.0"
+description = "Smart elevator allocation on the shared class contract: event-driven simulator, ETA marginal-cost algorithm, ESP32 link"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []            # the simulator itself only needs the standard library (+ tkinter for the GUI)
@@ -13,7 +13,7 @@ dependencies = []            # the simulator itself only needs the standard libr
 [project.optional-dependencies]
 plot = ["matplotlib>=3.5"]   # comparison chart
 esp = ["pyserial>=3.5"]      # USB serial link to the ESP32 (WiFi needs nothing)
-test = ["pytest>=7", "pyserial>=3.5"]
+test = ["pytest>=7", "pyserial>=3.5", "jsonschema>=4.18"]
 
 [project.scripts]
 elevator-sim = "elevator_sim.cli:main"
