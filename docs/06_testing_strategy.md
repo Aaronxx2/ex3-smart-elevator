@@ -27,9 +27,21 @@ For example, re-introducing the id-sorted protocol makes three tests fail.
 
 * The GUI: run `python -m elevator_sim gui` and check the animation against the
   CSV (a screenshot is in `docs/img/gui.png`).
-* The real ESP32 / Wokwi: `pio run`, then start Wokwi, then
-  `python -m elevator_sim ping`, then `compare --remote`. **Not done yet:** the
-  Arduino transport (`main.cpp`) has never been compiled here, because
-  PlatformIO is not installed, and no timing on the board has been measured.
-  The allocation library and the protocol it uses are the ones covered by the
-  emulator tests.
+* The real ESP32-S3 (hardware in the loop, by hand because CI has no board):
+  `pio run -e esp32-s3 -t upload`, then `python -m elevator_sim ping --serial COM5`,
+  `simulate --allocator remote --serial COM5` (519 calls, output identical to
+  local `eta`, 0 fallbacks) and `scripts/esp_benchmark.py --serial COM5`
+  (six message sizes, each answer checked against Python, timings in
+  [esp32_measurements.md](esp32_measurements.md)). Also checked on the board:
+  `ERR` on invalid values, `ERR line too long` on a 17 KB line followed by a
+  correct `PONG`.
+  **Bug found only on hardware:** the USB serial receive buffer was 256 bytes,
+  so messages over ~300 bytes arrived corrupted (`ERR bad passenger`). The
+  board's validation rejected them instead of deciding on wrong data; the
+  firmware now sizes the buffer for a full message. The serial link has no flow
+  control: a burst of tens of KB sent back to back can still lose bytes, which
+  the PC sees as a bad reply or a timeout and retries.
+  WiFi on the real board needs the user's network credentials and is the
+  remaining manual step. The Wokwi files cover the classic ESP32 build.
+* `tests/test_transport.py` checks the serial transport (log lines skipped,
+  split reads, timeouts) on pyserial's `loop://` virtual port, without a board.

@@ -12,7 +12,8 @@ dependencies = []            # the simulator itself only needs the standard libr
 
 [project.optional-dependencies]
 plot = ["matplotlib>=3.5"]   # comparison chart
-test = ["pytest>=7"]
+esp = ["pyserial>=3.5"]      # USB serial link to the ESP32 (WiFi needs nothing)
+test = ["pytest>=7", "pyserial>=3.5"]
 
 [project.scripts]
 elevator-sim = "elevator_sim.cli:main"

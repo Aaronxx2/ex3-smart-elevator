@@ -73,15 +73,26 @@ Measured `compute_us` on the PC emulator (C++, `-O2`, median of 5):
 | **worst case found:** 1 car of capacity 1, 511 passengers, 1000 floors | 7.0 KB | **193 ms** |
 
 In the simulations the average is ≈ 0.06 ms per call in C++ and ≈ 0.4 ms in
-Python. **Nothing has been measured on an ESP32**, because no board was
-available. A 240 MHz ESP32 is typically one to two orders of magnitude slower
-than a desktop CPU on this kind of code. Realistic loads should therefore stay
-in the millisecond range, but the pathological case could take seconds, which
-is more than the PC's 2 s timeout. In that case the PC decides the call locally
-(it is counted as a fallback). The firmware returns `compute_us` in every
-reply, so this can be measured directly once a board or Wokwi is available. A
-linear-time predictor, with one sweep over the passengers per floor instead of
-one per tick, would remove the quadratic term. It is left as future work.
+Python.
+
+Measured on the **real ESP32-S3** (240 MHz, `compute_us` from `micros()`,
+parsing included, median of 3, `scripts/esp_benchmark.py`; each answer checked
+equal to Python's):
+
+| Message | ESP32-S3 | vs PC |
+|---|---|---|
+| typical: 4 cars × 5 passengers, 20 floors | 3.6 ms | ×90 |
+| busy: 4 cars × 40 passengers, 20 floors | 16.7 ms | ×37 |
+| 16 cars × 32 passengers, 20 floors | 45 ms | ×80 |
+| 1 car of capacity 1, 511 passengers, 20 floors | 0.95 s | ×165 |
+| 16 cars of capacity 1, 32 passengers each, 1000 floors | 3.3 s | ×197 |
+| **worst case found** | **40 s** | ×207 |
+
+Realistic loads are well inside the 1 s tick and the PC's 2 s timeout. The
+pathological messages exceed the timeout: the PC then decides the call
+locally (counted as a fallback). A linear-time predictor, with one sweep over
+the passengers per floor instead of one per tick, would remove the quadratic
+term. It is left as future work.
 
 ## Why not something else?
 

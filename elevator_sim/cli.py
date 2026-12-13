@@ -8,6 +8,9 @@
 NAME is one of round_robin, nearest, nearest_load, eta_own, eta, remote
 (default: simulation.allocator in the JSON). Errors print "error: ..." and exit 2.
   ping      --config C                       (checks the ESP32 / emulator link)
+
+ESP link: WiFi/TCP by default (--host/--port), or the board's USB cable with
+--serial COM5 (esp.transport / esp.serial_port in the JSON).
 """
 from __future__ import annotations
 
@@ -32,8 +35,13 @@ def _load(args) -> SimConfig:
     cfg = SimConfig.load(args.config)
     if getattr(args, "host", None):
         cfg.esp.host = args.host
+        cfg.esp.transport = "tcp"
     if getattr(args, "port", None):
         cfg.esp.port = args.port
+    if getattr(args, "serial", None):
+        cfg.esp.transport = "serial"
+        cfg.esp.serial_port = args.serial
+    cfg.validate()
     return cfg
 
 
@@ -175,6 +183,7 @@ def main(argv=None) -> int:
             p.add_argument("--requests", default=DEFAULT_REQUESTS)
         p.add_argument("--host", help="ESP32 / emulator host (overrides the JSON)")
         p.add_argument("--port", type=int, help="ESP32 / emulator port (overrides the JSON)")
+        p.add_argument("--serial", metavar="COMx", help="talk to the ESP32 over its USB serial port instead of WiFi")
 
     p = sub.add_parser("generate", help="generate a time-based request list")
     common(p, requests=False)

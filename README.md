@@ -53,7 +53,7 @@ python scripts/run_experiments.py            # 5 scenarios x 10 seeds -> docs/ex
 
 Options: `--config`, `--requests`,
 `--allocator {round_robin,nearest,nearest_load,eta_own,eta,remote}`, `--out`,
-`--gui`, `--host`, `--port`. An error (bad config, unreachable ESP…) prints
+`--gui`, `--host`, `--port`, `--serial COMx` (USB link to the board). An error (bad config, unreachable ESP…) prints
 `error: …` and exits with code 2.
 
 ## ESP32 part
@@ -64,13 +64,13 @@ and runs in three ways:
 | Mode | How |
 |---|---|
 | **PC emulator** (no board needed) | `powershell -File esp32/emulator/build.ps1`, then `esp32/emulator/esp_emulator.exe --port 5000` |
-| **Wokwi** (simulated ESP32) | VS Code + PlatformIO + the Wokwi extension: `cd esp32/firmware; pio run`, then *Wokwi: Start Simulator* (`wokwi.toml` forwards localhost:5000) |
-| **Real ESP32** | Copy `esp32/firmware/src/wifi_secrets.example.h` to `wifi_secrets.h` (git-ignored) and fill in your WiFi, run `pio run -t upload`, and set `esp.host` to the IP printed on the serial monitor |
+| **Wokwi** (simulated ESP32) | VS Code + PlatformIO + the Wokwi extension: `cd esp32/firmware; pio run -e esp32dev`, then *Wokwi: Start Simulator* (`wokwi.toml` forwards localhost:5000) |
+| **Real ESP32** | Copy `esp32/firmware/src/wifi_secrets.example.h` to `wifi_secrets.h` (git-ignored) and fill in your WiFi, run `pio run -e esp32-s3 -t upload` (or `-e esp32dev` for a classic ESP32), and set `esp.host` to the IP printed on the serial monitor |
 
 Then, from the PC:
 
 ```powershell
-python -m elevator_sim ping                        # PONG esp32-elevator-allocator/1.0
+python -m elevator_sim ping                        # PONG esp32-elevator-allocator/1.1
 python -m elevator_sim simulate --allocator remote # every call is decided by the ESP32
 python -m elevator_sim compare --remote            # remote results == local eta results
 ```
@@ -79,9 +79,29 @@ If the ESP becomes unreachable during `simulate --allocator remote`, calls are
 retried on a new connection, then decided locally with the same algorithm. The
 number of fallbacks is printed (`esp.fallback` in the JSON; `compare --remote`
 never falls back). Calls made while more than 512 people are in the building
-exceed one ESP message and are decided locally too, reported as `over_limit`. **Not verified yet:** compiling the Arduino firmware
-(PlatformIO is not installed here) and timing on a real board. The firmware
-reports `compute_us` in each reply for that measurement.
+exceed one ESP message and are decided locally too, reported as `over_limit`.
+
+### Real board (ESP32-S3), verified
+
+The firmware was built with PlatformIO and run on an ESP32-S3 (QFN56, 240 MHz,
+4 MB flash, native USB). The same line protocol is served over WiFi (TCP port
+5000) **and** over the USB cable, so the board can be tested without a network:
+
+```powershell
+pip install platformio pyserial
+cd esp32/firmware; pio run -e esp32-s3 -t upload; cd ../..
+python -m elevator_sim ping --serial COM5
+python -m elevator_sim simulate --allocator remote --serial COM5
+python scripts/esp_benchmark.py --serial COM5      # -> docs/esp32_measurements.md
+```
+
+All 519 calls of the main scenario were decided by the board: the output CSV
+is identical to the local `eta` run (`output/esp32_s3/`), 0 fallbacks, about 5 ms
+per call round trip. Measured compute times are in
+[docs/esp32_measurements.md](docs/esp32_measurements.md). For WiFi, copy
+`esp32/firmware/src/wifi_secrets.example.h` to `wifi_secrets.h` (gitignored), put
+your 2.4 GHz network in it, flash again, read the IP on the serial console
+(`pio device monitor`), then use `--host <ip>`.
 
 ## File formats
 

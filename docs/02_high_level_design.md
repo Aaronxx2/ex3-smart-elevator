@@ -71,10 +71,11 @@ flowchart LR
    passengers, 16 KB per line, bounded prediction horizon). A malformed message
    gets `ERR`, and memory use is bounded. **CPU time is bounded but not
    small in the worst case.** A valid but pathological message (1 car of
-   capacity 1, 511 passengers, 1000 floors) takes 193 ms on the PC emulator,
-   which probably means seconds on an ESP32 (not measured). The PC would then
-   time out and decide locally. Realistic loads stay under 1 ms on the PC (see
-   [04_allocation_algorithm.md](04_allocation_algorithm.md)).
+   capacity 1, 511 passengers, 1000 floors) takes 193 ms on the PC emulator
+   and **40 s on the real ESP32-S3** (measured). The PC times out after 2 s
+   and decides locally; the board answers late and the late reply is
+   discarded with the connection. Realistic loads take 4 to 17 ms on the board
+   (see [esp32_measurements.md](esp32_measurements.md)).
 4. **WiFi/TCP rather than BLE.** TCP gives reliable, ordered delivery and has
    no MTU limit (a snapshot can exceed the default 20-byte BLE MTU). It works
    from any language and also works in the Wokwi simulator through port

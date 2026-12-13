@@ -81,11 +81,11 @@ records of delivered passengers; no run left anyone undelivered.
    Python code (software-in-the-loop tests). Each decision takes about 0.06 ms
    on the PC emulator on average, and 193 ms in the worst valid message found
    (see [04_allocation_algorithm.md](04_allocation_algorithm.md)).
-   **The run time on a real ESP32 has not been measured**,
-   because no board was available. The firmware reports it in every reply (the
-   `compute_us` field), so the measurement is a one-command job once a board
-   or Wokwi is available. The firmware itself has not been compiled in this
-   environment (PlatformIO is not installed).
+   On the **real ESP32-S3**, all 519 calls of the main scenario were decided by
+   the board with the same output as Python (about 5 ms per call, round trip
+   over USB). A decision takes 3.6 ms in the typical case, 17 to 45 ms when
+   busy, and up to 40 s in the pathological worst case, about 100 to 200 times
+   slower than the PC (see [esp32_measurements.md](esp32_measurements.md)).
 
 ## Threats to validity
 

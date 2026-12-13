@@ -83,6 +83,9 @@ class EspConfig:
     retries: int = 2                 # extra attempts (new connection each) per call
     retry_interval_s: float = 5.0    # after a failure, decide locally for this long
     fallback: bool = True            # decide locally when the ESP is unreachable
+    transport: str = "tcp"           # "tcp" (WiFi) or "serial" (USB cable)
+    serial_port: str = ""            # e.g. "COM5" or "/dev/ttyACM0", for transport "serial"
+    baudrate: int = 115200
 
 
 @dataclass
@@ -202,6 +205,12 @@ class SimConfig:
             raise ConfigError("esp.timeout_s must be > 0 and esp.retry_interval_s >= 0")
         if not 0 <= esp.retries <= 10:
             raise ConfigError("esp.retries must be in [0, 10]")
+        if esp.transport not in ("tcp", "serial"):
+            raise ConfigError('esp.transport must be "tcp" or "serial"')
+        if esp.transport == "serial" and not esp.serial_port:
+            raise ConfigError('esp.serial_port is required when esp.transport is "serial"')
+        if esp.baudrate <= 0:
+            raise ConfigError("esp.baudrate must be > 0")
 
 
 # ---------------------------------------------------------------- helpers

@@ -5,7 +5,6 @@ Every allocator answers one question, online, at the moment a call arrives:
 """
 from __future__ import annotations
 
-import socket
 import time as _time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -13,6 +12,7 @@ from dataclasses import dataclass
 from .model import DOWN, IDLE, UP, Elevator, Passenger, Request
 from .predictor import INFEASIBLE, predict
 from . import protocol
+from .transport import SerialTransport, TcpTransport
 
 
 @dataclass
@@ -150,7 +150,8 @@ class EtaOwnJourneyAllocator(EtaInsertionAllocator):
 
 
 class RemoteAllocator(Allocator):
-    """Delegates the decision to the ESP32 (or its PC emulator) over TCP/WiFi.
+    """Delegates the decision to the ESP32 (or its PC emulator), over WiFi/TCP
+    (``transport="tcp"``) or over the board's USB serial port (``"serial"``).
 
     Robustness (made possible by the stateless protocol):
       * a failed exchange (timeout, reset, reboot of the board) closes the socket
@@ -166,15 +167,18 @@ class RemoteAllocator(Allocator):
     name = "remote"
 
     def __init__(self, host: str, port: int, timeout_s: float = 2.0, retries: int = 2,
-                 retry_interval_s: float = 5.0, fallback: bool = True, **kwargs):
+                 retry_interval_s: float = 5.0, fallback: bool = True, transport: str = "tcp",
+                 serial_port: str = "", baudrate: int = 115200, **kwargs):
         super().__init__(**kwargs)
-        self.host, self.port = host, port
-        self.timeout_s = timeout_s
         self.retries = retries
         self.retry_interval_s = retry_interval_s
         self._local = EtaInsertionAllocator(**kwargs) if fallback else None
-        self.sock: socket.socket | None = None
-        self._buf = b""
+        if transport == "serial":
+            self.link = SerialTransport(serial_port, baudrate, timeout_s)
+        elif transport == "tcp":
+            self.link = TcpTransport(host, port, timeout_s)
+        else:
+            raise ValueError(f"unknown transport {transport!r}")
         self._down_until = 0.0
         self.round_trips = 0
         self.reconnects = 0
@@ -183,46 +187,26 @@ class RemoteAllocator(Allocator):
         self.last_error = ""
 
     # -------------------------------------------------------------- transport
-    def _connect(self) -> None:
-        self.sock = socket.create_connection((self.host, self.port), timeout=self.timeout_s)
-        self.sock.settimeout(self.timeout_s)
-        self._buf = b""
-
     def _drop(self) -> None:
-        if self.sock is not None:
-            try:
-                self.sock.close()
-            except OSError:
-                pass
-        self.sock = None
-        self._buf = b""
-
-    def _readline(self) -> str:
-        while b"\n" not in self._buf:
-            chunk = self.sock.recv(4096)
-            if not chunk:
-                raise ConnectionError("ESP closed the connection")
-            self._buf += chunk
-        line, self._buf = self._buf.split(b"\n", 1)
-        return line.decode("ascii", errors="replace").strip()
+        self.link.close()
 
     def call(self, line: str) -> str:
         """One request/reply exchange, retried on a new connection if it fails."""
         last: Exception | None = None
         for attempt in range(self.retries + 1):
             try:
-                if self.sock is None:
+                if not self.link.is_open:
                     if attempt or self.round_trips:
                         self.reconnects += 1
-                    self._connect()
-                self.sock.sendall((line + "\n").encode("ascii"))
-                reply = self._readline()
+                    self.link.open()
+                self.link.send(line)
+                reply = self.link.readline()
                 self.round_trips += 1
                 return reply
             except OSError as exc:      # includes timeouts, resets, refused connections
                 last = exc
                 self._drop()
-        raise ConnectionError(f"ESP at {self.host}:{self.port} unreachable: {last}")
+        raise ConnectionError(f"ESP at {self.link.describe()} unreachable: {last}")
 
     def ping(self) -> str:
         return self.call("PING")
@@ -288,7 +272,8 @@ def make_allocator(name: str, cfg) -> Allocator:
     if name == RemoteAllocator.name:
         esp = cfg.esp
         return RemoteAllocator(esp.host, esp.port, esp.timeout_s, esp.retries,
-                               esp.retry_interval_s, esp.fallback, **common)
+                               esp.retry_interval_s, esp.fallback, esp.transport,
+                               esp.serial_port, esp.baudrate, **common)
     if name not in LOCAL_ALLOCATORS:
         raise ValueError(f"unknown allocator '{name}' (choose from {ALLOCATOR_NAMES})")
     return LOCAL_ALLOCATORS[name](**common)
