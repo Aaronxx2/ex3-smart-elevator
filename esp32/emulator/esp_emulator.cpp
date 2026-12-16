@@ -33,7 +33,7 @@ typedef int sock_t;
 static bool sockValid(sock_t s) { return s >= 0; }
 #endif
 
-static const char* FIRMWARE_ID = "esp32-elevator-allocator/2.0 (pc-emulator)";
+static const char* FIRMWARE_ID = "esp32-elevator-allocator/2.1 (pc-emulator)";
 
 static elev::Dispatcher dispatcher;
 

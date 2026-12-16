@@ -65,8 +65,9 @@ messages**. The algorithm never reads the simulator's memory. So:
    doubles). WiFi/TCP is the link of the assignment; the same protocol also
    runs over the USB cable for tests. WiFi rather than BLE: reliable, ordered
    delivery and no MTU limit for the configuration message (~2 KB).
-7. **Robust link.** A lost link is retried on a new connection; the
-   configuration is sent again and the ESP keeps its state if it is the same
-   building. A local "shadow" algorithm fed with the same messages decides if
+7. **Robust link.** Each run starts with `RESET`. A link lost during a run
+   is retried on a new connection: the configuration is sent again, and the
+   ESP keeps its state because it is the same building. On the serial port, a
+   `SYNC` handshake drops replies left over from an earlier session. A local "shadow" algorithm fed with the same messages decides if
    the ESP is unreachable or answers badly (counted as fallbacks; disabled
    in `compare --remote` so a comparison can never hide an ESP failure).

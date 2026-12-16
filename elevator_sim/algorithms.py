@@ -18,17 +18,18 @@ of the contract.
 from __future__ import annotations
 
 import json
+import math
 import time as _time
 from abc import ABC, abstractmethod
 from typing import Optional
 
 from . import protocol
-from .car import INF, IDLE, Car, Rider
+from .car import CLOSING, HORIZON_S, INF, IDLE, MOVING, OPEN, OPENING, Car, Rider
 from .contract import ContractError, ElevatorState, Request, Response, SimulationConfig
 from .transport import SerialTransport, TcpTransport
 
 INFEASIBLE = 1e18
-PREDICT_HORIZON_S = 1e6          # a prediction that does not empty the car by then is infeasible
+PREDICT_HORIZON_S = HORIZON_S    # a prediction that does not empty the car by then is infeasible
 DEFAULT_PASSENGER_WEIGHT_KG = 75.0   # the algorithm's own assumption (the contract has none)
 PHANTOM = "~"                    # rider standing for a reported stop the algorithm cannot explain
 
@@ -118,8 +119,13 @@ def resync(car: Car, s: ElevatorState) -> None:
     left the queue but whose destination is still in it is taken as on board;
     riders the queue no longer needs are dropped (delivered, or re-requested by
     the simulator). Stops that no known rider explains become anonymous
-    "phantom" riders, so their delay still counts in the costs. The car is then
-    put at rest on the reported floor, heading to the first stop of the queue.
+    "phantom" riders, so their delay still counts in the costs.
+
+    Motion (the report has no speed): if the twin is moving towards the first
+    stop of the queue, it keeps moving, from the reported floor and at its own
+    speed (reduced if needed to stop at that floor); if its doors are working
+    on the reported floor, they go on; otherwise the car is put at rest on the
+    reported floor and plans its next move.
     """
     t = s.time_s
     qset = set(s.queue)
@@ -137,8 +143,20 @@ def resync(car: Car, s: ElevatorState) -> None:
             explained.add(f)
     car.onboard = onboard
     car.waiting = waiting
-    car.floor = s.floor
     car.now = t
+    q0 = s.queue[0] if s.queue else None
+    if car.phase == MOVING and q0 is not None and (q0 - s.floor) * car.dir > 0:
+        _, v = car._sv(t)
+        x = float(s.floor)
+        vb = math.sqrt(2.0 * car.a * abs(q0 - x))
+        if v > vb:
+            v = vb
+        car.floor = s.floor
+        car._start_move(t, x, v, q0)
+        return
+    if car.phase in (OPENING, OPEN, CLOSING) and car.floor == s.floor:
+        return
+    car.floor = s.floor
     if s.queue:
         car.dir = 1 if s.queue[0] > s.floor else (-1 if s.queue[0] < s.floor else 0)
     else:
@@ -264,6 +282,32 @@ class EtaOwn(EtaInsertion):
         return own
 
 
+class EtaOracle(EtaInsertion):
+    """Reference for experiments only, NOT a contract algorithm: the same cost
+    as ``eta``, computed on the simulator's real cars (exact positions, speeds,
+    doors and the real boarding times of riders already assigned) instead of the
+    twin. The gap between ``eta`` and this oracle is what the twin's
+    approximation costs."""
+    name = "eta_oracle"
+
+    def bind_true_cars(self, cars: list[Car]) -> None:
+        self.true_cars = {c.id: c for c in cars}
+
+    def on_state(self, s):
+        pass                                        # it sees the real cars
+
+    def on_request(self, r):
+        eligible = []
+        for c in self.cars:
+            if c.spec.serves(r.src, r.dst):
+                twin = self.true_cars[c.id].clone(keep_rejected=False)   # never touch the real car
+                twin.advance(r.time_s)
+                eligible.append(twin)
+        if not eligible:
+            raise ContractError(f"request {r.request_id}: no elevator stops at both {r.src} and {r.dst}")
+        return Response(r.request_id, self.choose(r, eligible).id)
+
+
 # ----------------------------------------------------------------- remote
 class RemoteAlgorithm(Algorithm):
     """The ESP32 (or its PC emulator) decides; this class is the PC side of the link.
@@ -292,6 +336,7 @@ class RemoteAlgorithm(Algorithm):
         self.cfg: Optional[SimulationConfig] = None
         self._config_line = ""
         self._configured = False        # config accepted on the current connection
+        self._fresh = True              # next exchange starts a new run (RESET first)
         self._pending: list[str] = []   # state lines waiting for the next request
         self._down_until = 0.0
         self.round_trips = 0
@@ -314,10 +359,20 @@ class RemoteAlgorithm(Algorithm):
                     if attempt or self.round_trips:
                         self.reconnects += 1
                     self.link.open()
-                out = ([self._config_line] if not self._configured else []) + lines
+                head = []
+                if self._fresh:
+                    head.append("RESET")            # new run: forget any earlier run's riders
+                if not self._configured:
+                    head.append(self._config_line)
+                out = head + lines
                 for line in out:
                     self.link.send(line)
                 replies = [self.link.readline() for _ in out]
+                if self._fresh:
+                    if replies[0] != "OK":
+                        raise protocol.ProtocolError(f"RESET refused: {replies[0]}")
+                    self._fresh = False
+                    replies = replies[1:]
                 if not self._configured:
                     if replies[0] != "OK":
                         raise protocol.ProtocolError(f"configuration refused: {replies[0]}")
@@ -345,6 +400,11 @@ class RemoteAlgorithm(Algorithm):
         self.shadow.configure(cfg)
         self._config_line = cfg.to_json_line()
         self._configured = False
+        # The ESP keeps its state when it gets the same configuration again: right
+        # for a reconnection DURING a run, wrong for a new run of the same building
+        # (it would start with the riders of the previous run). So a run starts
+        # with RESET; reconnections afterwards only re-send the configuration.
+        self._fresh = True
         if len(self._config_line) > protocol.MAX_LINE:
             raise protocol.ProtocolError("the configuration does not fit in one ESP message")
 

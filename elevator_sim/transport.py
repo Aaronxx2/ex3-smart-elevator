@@ -13,6 +13,8 @@ what RemoteAllocator retries on.
 from __future__ import annotations
 
 import socket
+import random
+import re
 import time
 from collections import deque
 
@@ -57,6 +59,10 @@ class TcpTransport:
         return line.decode("ascii", errors="replace").strip()
 
 
+# ESP-IDF driver logs printed on the same console, e.g. "E (454888) wifi:sta is connecting"
+_IDF_LOG = re.compile(r"^[EWIDV] \(\d+\) ")
+
+
 class SerialTransport:
     LOG_PREFIX = "#"
 
@@ -98,6 +104,35 @@ class SerialTransport:
         ser.reset_input_buffer()
         self.ser = ser
         self._buf = b""
+        try:
+            self._sync()
+        except BaseException:
+            self.close()
+            raise
+
+    SYNC_WAIT_S = 6.0      # the board may be booting (closing the port resets an ESP32-S3)
+
+    def _sync(self) -> None:
+        """Align replies with requests. A reply from an earlier session can still
+        arrive after the flush (found on the board: a late PONG was read as the
+        answer to the configuration). Send ``SYNC <random token>`` until the
+        same line comes back and drop everything received before it."""
+        token = f"SYNC {random.getrandbits(48):012x}"
+        deadline = time.monotonic() + max(self.SYNC_WAIT_S, self.timeout_s)
+        saved = self.timeout_s
+        self.timeout_s = 0.5
+        try:
+            while True:
+                self.send(token)
+                try:
+                    while True:
+                        if self.readline() == token:
+                            return
+                except TimeoutError:
+                    if time.monotonic() > deadline:
+                        raise TimeoutError(f"no answer to SYNC from {self.port}") from None
+        finally:
+            self.timeout_s = saved
 
     def close(self) -> None:
         if self.ser is not None:
@@ -120,7 +155,7 @@ class SerialTransport:
                 line = raw.decode("ascii", errors="replace").strip()
                 if not line:
                     continue
-                if line.startswith(self.LOG_PREFIX):
+                if line.startswith(self.LOG_PREFIX) or _IDF_LOG.match(line):
                     self.logs.append(line)
                     continue
                 return line

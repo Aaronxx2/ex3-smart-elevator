@@ -13,13 +13,14 @@ port (115200 baud). Each line gets exactly one reply line.
 | `PING` | `PONG <firmware id>` |
 | `STATS` | `STATS <last_us> <max_us> <requests> <resyncs>` |
 | `RESET` | `OK` (forget the building) |
+| `SYNC <token>` | `SYNC <token>` (the same line) |
 | `WIFI` (board only) | `WIFI <ip> <port> rssi <dBm> up <s> reset <reason>` or `WIFI down ...` |
 | anything invalid | `ERR <message>` |
 
 The JSON objects are exactly the contract's: no extra key (the contract forbids
 them), so the kind of message is recognised by its keys (`building` → config,
-`queue` → state, `request_id` + `src` → request). `OK`, `ERR`, `PING`, `STATS`
-and `RESET` are transport framing, not contract data.
+`queue` → state, `request_id` + `src` → request). `OK`, `ERR`, `PING`, `STATS`,
+`RESET`, `SYNC` and `WIFI` are transport framing, not contract data.
 
 ## A call
 
@@ -38,9 +39,19 @@ representation, so the ESP parses the very same doubles.
 ## State on the ESP
 
 The ESP keeps the building and its twin of every car between messages (that
-is what the contract's `ElevatorState` is for). On every new connection the PC
-sends the configuration first: if it is the same line as before, the ESP keeps
-its state (a lost WiFi link costs nothing); otherwise it starts from scratch.
+is what the contract's `ElevatorState` is for).
+
+* **Start of a run:** the PC sends `RESET`, then the configuration, so a run
+  never inherits the riders of an earlier run. This was a real bug, found on
+  the board: a second run of the same building took different decisions.
+* **Reconnection during a run:** the PC sends only the configuration. It is the
+  same line, so the ESP keeps its state, and a lost WiFi link costs nothing.
+* **Serial link:** when the port opens, the PC sends `SYNC <random token>` until
+  that same line comes back, and drops everything received before it. A reply
+  from an earlier session can never be taken for the answer to a new message
+  (found on the board: a late `PONG` was read as the answer to the
+  configuration).
+
 Note: on the ESP32-S3, closing the USB serial port resets the board (reset
 reason 11, USB); found while testing. After a reboot the ESP has forgotten its riders: the next state reports rebuild
 its twins (with phantom riders for the stops it cannot explain).

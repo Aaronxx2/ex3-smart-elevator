@@ -14,6 +14,7 @@
 namespace elev {
 
 const double INF = std::numeric_limits<double>::infinity();
+const double HORIZON_S = 1e6;  // a plan that does not empty the car by then is cut (car.py)
 
 enum Phase { IDLE = 0, MOVING = 1, OPENING = 2, OPEN = 3, CLOSING = 4 };
 
@@ -27,14 +28,13 @@ struct Rider {
     double bt;  // boarding (and alighting) time in this car
 };
 
+inline int rdir(const Rider& r) { return r.dst > r.src ? 1 : -1; }
+
 struct Profile {
     double vp, t1, t2, t3, d1;
 };
 
 Profile profile(double dist, double v0, double a, double vmax);
-
-// Stops in visiting order from `ref` going in direction d (see car.py).
-std::vector<int> scanOrder(std::vector<int> stops, int ref, int d);
 
 class Car {
    public:
@@ -59,7 +59,8 @@ class Car {
     void sv(double t, double& s, double& v) const;
     double position(double t) const;
     void startMove(double t, double x0, double v0, int target);
-    std::vector<int> stopSet() const;  // sorted, unique
+    bool nextStop(int f, int d, int& out) const;  // false = nothing to do
+    int departDir() const;
     void plan(double t);
     void fire();
     void advance(double t);

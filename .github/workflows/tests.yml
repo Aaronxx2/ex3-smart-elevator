@@ -10,16 +10,24 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         python: ["3.10", "3.13"]     # oldest supported (pyproject) and newest
     runs-on: ${{ matrix.os }}
+    env:
+      REQUIRE_EMULATOR: "1"          # the ESP32 emulator tests must run, never be skipped
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
       - run: pip install -r requirements-dev.txt
-      - name: Build the ESP32 emulator (compiles the firmware's algorithm library)
+      - name: Build the ESP32 emulator (Linux, Makefile)
         if: runner.os == 'Linux'
         run: make -C esp32/emulator
-      - run: python -m pytest -q
+      - name: Build the ESP32 emulator (Windows, MinGW)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./esp32/emulator/build.ps1
+          if (-not (Test-Path esp32/emulator/esp_emulator.exe)) { exit 1 }
+      - run: python -m pytest -q -rs
       - name: Smoke-run the CLI on our building and on the contract example
         run: |
           python -m elevator_sim validate --config contract/example.config.json
@@ -28,3 +36,19 @@ jobs:
           python -m elevator_sim validate --requests data/ci_requests.csv --output ci_output/output_eta.csv
           python -m elevator_sim generate --config contract/example.config.json --out data/ci_example.csv
           python -m elevator_sim compare --config contract/example.config.json --requests data/ci_example.csv --out-dir ci_output/example
+
+  firmware:
+    # Compiles the real ESP32 firmware (ESP32-S3 and classic ESP32) with PlatformIO.
+    # Without wifi_secrets.h (git-ignored) it builds with the Wokwi network defaults.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('esp32/firmware/platformio.ini') }}
+      - run: pip install platformio
+      - run: pio run -d esp32/firmware -e esp32-s3 -e esp32dev

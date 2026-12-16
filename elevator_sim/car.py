@@ -14,15 +14,20 @@ moving it can take a new stop ahead of it if it can still brake in time
 (distance >= v^2 / 2a); otherwise that stop waits for the next pass.
 
 A stop: arrival -> doors open after door_open_s (this moment is the PICKUP /
-DROPOFF time of the contract) -> riders get off, then waiting riders get on in
-call order while there is room, each taking its boarding time -> doors close
-in door_close_s -> next stop. Riders who could not get on because the car was
-full are rejected when the doors start to close; the simulator turns them into
-a new request, as the contract says.
+DROPOFF time of the contract) -> riders get off -> the car decides the
+direction it will leave in -> waiting riders of this floor going THAT way get
+on in call order while there is room, each taking its boarding time -> doors
+close in door_close_s -> next stop. Riders going the other way keep waiting
+for the return pass. Riders who could not get on because the car was full are
+rejected when the doors start to close; the simulator turns them into a new
+request, as the contract says.
 
-Stop order (SCAN / collective control): keep going in the current direction
-while there are stops ahead, otherwise turn back; an idle car goes to the
-nearest stop (ties: the upper one). A full car does not stop to pick up.
+Stop order (directional collective control, SCAN): going in direction d, the
+next stop is the nearest drop-off, or pick-up of a rider going d, ahead of the
+car; if there is none, the farthest pick-up ahead (where the car turns round
+for riders going the other way); if there is none, the same search in the
+other direction. A car with no direction goes to the nearest stop (ties: the
+upper one). A full car does not stop to pick up.
 """
 from __future__ import annotations
 
@@ -33,6 +38,7 @@ from typing import Optional
 from .contract import ElevatorSpec
 
 INF = float("inf")
+HORIZON_S = 1e6          # a plan (prediction, stop queue) that does not empty the car by then is cut
 
 IDLE, MOVING, OPENING, OPEN, CLOSING = range(5)
 PHASE_NAMES = ("idle", "moving", "opening", "open", "closing")
@@ -47,6 +53,18 @@ class Rider:
     bt: float           # time to get on (and the same to get off) this car, seconds
     t_call: float = 0.0  # time of the passenger's first call (metrics)
     origin: str = ""    # request id of the first call ("" = same as rid)
+
+
+def rdir(r: Rider) -> int:
+    """Direction of travel of a rider: +1 up, -1 down."""
+    return 1 if r.dst > r.src else -1
+
+
+def _nearer(best, s: int, f: int):
+    """The stop nearer to floor f (ties: the upper one)."""
+    if best is None or abs(s - f) < abs(best - f) or (abs(s - f) == abs(best - f) and s > best):
+        return s
+    return best
 
 
 def profile(dist: float, v0: float, a: float, vmax: float):
@@ -157,34 +175,65 @@ class Car:
         self.t_end = t + (self.m_t1 + self.m_t2 + self.m_t3)
 
     # -------------------------------------------------------------- stops
-    def _stop_set(self) -> set:
-        s = {r.dst for r in self.onboard}
-        if len(self.onboard) < self.cap:
+    def _next_stop(self, f: int, d: int):
+        """Next floor to serve from rest on f, heading d (0 = no direction yet);
+        f itself if the doors must open here; None if there is nothing to do."""
+        room = len(self.onboard) < self.cap
+        if d == 0:
+            best = None
+            for r in self.onboard:
+                best = _nearer(best, r.dst, f)
+            if room:
+                for r in self.waiting:
+                    best = _nearer(best, r.src, f)
+            return best
+        for e in (d, -d):
+            best = None                       # drop-offs and same-way pick-ups ahead (f included)
+            for r in self.onboard:
+                if (r.dst - f) * e >= 0:
+                    best = _nearer(best, r.dst, f)
+            if room:
+                for r in self.waiting:
+                    if (r.src - f) * e >= 0 and rdir(r) == e:
+                        best = _nearer(best, r.src, f)
+            if best is not None:
+                return best
+            far = None                        # turn-around point: farthest pick-up ahead
+            if room:
+                for r in self.waiting:
+                    if (r.src - f) * e > 0 and (far is None or abs(r.src - f) > abs(far - f)):
+                        far = r.src
+            if far is not None:
+                return far
+        return None
+
+    def _depart_dir(self) -> int:
+        """Doors open on self.floor, riders out: the direction the car will leave in."""
+        f, d = self.floor, self.dir
+        if d != 0:
+            room = len(self.onboard) < self.cap
+            for r in self.onboard:
+                if (r.dst - f) * d > 0:
+                    return d
             for r in self.waiting:
-                s.add(r.src)
-        return s
+                if (r.src == f and rdir(r) == d) or (room and (r.src - f) * d > 0):
+                    return d
+        for r in self.waiting:
+            if r.src == f:
+                return rdir(r)               # first caller of this floor chooses
+        return -d if (self.onboard or self.waiting) else 0
 
     def _plan(self, t: float) -> None:
         """Doors closed at rest on ``self.floor``: choose what to do next."""
-        stops = self._stop_set()
-        if not stops:
-            self.phase, self.dir, self.t_end = IDLE, 0, INF
-            return
         f = self.floor
-        if f in stops:
+        target = self._next_stop(f, self.dir)
+        if target is None:
+            self.phase, self.dir, self.t_end = IDLE, 0, INF
+        elif target == f:
             self.phase = OPENING
             self.t_end = t + self.spec.door_open_s
-            return
-        target = None
-        if self.dir != 0:
-            for s in stops:
-                if (s - f) * self.dir > 0 and (target is None or abs(s - f) < abs(target - f)):
-                    target = s
-        if target is None:
-            for s in stops:
-                if target is None or abs(s - f) < abs(target - f) or (abs(s - f) == abs(target - f) and s > target):
-                    target = s
-        self._start_move(t, float(f), 0.0, target)
+        else:
+            self._start_move(t, float(f), 0.0, target)
 
     def _event(self, kind: str, r: Rider, t: float) -> None:
         if self.log is not None:
@@ -215,9 +264,10 @@ class Car:
                 else:
                     keep.append(r)
             self.onboard = keep
+            self.dir = self._depart_dir()
             rest = []
             for r in self.waiting:
-                if r.src == self.floor and len(self.onboard) < self.cap:
+                if r.src == self.floor and rdir(r) == self.dir and len(self.onboard) < self.cap:
                     self.onboard.append(r)
                     busy += r.bt
                     self._event("PICKUP", r, t)
@@ -230,7 +280,7 @@ class Car:
             if not self.keep_rejected:
                 rest = []
                 for r in self.waiting:
-                    if r.src == self.floor:
+                    if r.src == self.floor and rdir(r) == self.dir:
                         self._event("REJECT", r, t)
                     else:
                         rest.append(r)
@@ -256,13 +306,14 @@ class Car:
         if ph == IDLE:
             self._plan(t)
         elif ph == OPEN:
-            if r.src == self.floor and len(self.onboard) < self.cap:
+            if r.src == self.floor and len(self.onboard) < self.cap and (self.dir == 0 or rdir(r) == self.dir):
                 self.waiting.pop()
                 self.onboard.append(r)
+                self.dir = rdir(r)
                 self._event("PICKUP", r, t)
                 self.t_end = self.t_end + r.bt
         elif ph == MOVING:
-            if len(self.onboard) < self.cap:
+            if len(self.onboard) < self.cap and rdir(r) == self.dir:
                 self._retarget(t, r.src)
 
     def _retarget(self, t: float, f: int) -> None:
@@ -284,14 +335,17 @@ class Car:
         return math.floor(x + 1e-9) if self.dir > 0 else math.ceil(x - 1e-9)
 
     def queue(self) -> list[int]:
-        """Planned stops in order (the ElevatorState queue), first = next stop."""
-        stops = {r.dst for r in self.onboard} | {r.src for r in self.waiting}
-        if self.phase == MOVING:
-            ref = self.m_target
-            stops.add(ref)
-        else:
-            ref = self.floor
-        return scan_order(stops, ref, self.dir)
+        """Planned stops in visiting order (the ElevatorState queue), first = next
+        stop: the floors where the doors will open if no new rider comes, found
+        by running a copy of the car (the order does not depend on timing)."""
+        c = self.clone(keep_rejected=True)
+        out = [c.floor] if c.phase == OPENING else []
+        deadline = c.now + HORIZON_S
+        while c.t_end < INF and c.t_end <= deadline:
+            c.fire()
+            if c.phase == OPENING and (not out or out[-1] != c.floor):
+                out.append(c.floor)
+        return out
 
     @property
     def has_work(self) -> bool:
@@ -303,20 +357,3 @@ class Car:
             return "up" if self.dir > 0 else "down"
         return PHASE_NAMES[self.phase]
 
-
-def scan_order(stops, ref: int, d: int) -> list[int]:
-    """Stops in visiting order from floor ``ref`` going in direction d: the stop
-    at ref first, then the ones ahead (nearest first), then the ones behind."""
-    stops = set(stops)
-    out = []
-    if ref in stops:
-        out.append(ref)
-        stops.discard(ref)
-    if not stops:
-        return out
-    if d == 0:
-        near = min(stops, key=lambda s: (abs(s - ref), -s))
-        d = 1 if near > ref else -1
-    ahead = sorted((s for s in stops if (s - ref) * d > 0), key=lambda s: abs(s - ref))
-    behind = sorted((s for s in stops if (s - ref) * d < 0), key=lambda s: abs(s - ref))
-    return out + ahead + behind

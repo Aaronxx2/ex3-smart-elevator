@@ -189,6 +189,8 @@ class Simulator:
     # ---------------------------------------------------------------- run
     def run(self) -> SimulationResult:
         self.algorithm.configure(self.cfg)
+        if hasattr(self.algorithm, "bind_true_cars"):      # experiments only (eta_oracle)
+            self.algorithm.bind_true_cars(self.cars)
         calls: list = []            # heap of (time, seq, Request, origin)
         seq = 0
         for r in self.requests:

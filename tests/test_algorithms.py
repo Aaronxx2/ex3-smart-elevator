@@ -1,9 +1,9 @@
 """Algorithms behind the contract interface: choices, eligibility, twin, resync."""
 import pytest
 
-from elevator_sim.algorithms import (EtaInsertion, EtaOwn, Nearest, NearestLoad, PHANTOM, RoundRobin,
+from elevator_sim.algorithms import (EtaInsertion, EtaOracle, EtaOwn, Nearest, NearestLoad, PHANTOM, RoundRobin,
                                      make_algorithm, predict)
-from elevator_sim.car import Rider
+from elevator_sim.car import MOVING, OPEN, Rider
 from elevator_sim.contract import ContractError, ElevatorState
 from elevator_sim.generator import generate_requests
 from elevator_sim.simulator import simulate
@@ -97,6 +97,38 @@ def test_resync_rebuilds_the_twin_from_a_report():
     assert {r.rid for r in a.onboard} == {"R1", "R2", PHANTOM}
     assert [r.dst for r in a.onboard if r.rid == PHANTOM] == [2]
     assert a.waiting == [] and a.floor == 4 and a.m_target == 5
+
+
+def test_resync_keeps_a_moving_twin_moving():
+    alg = configured(EtaInsertion)
+    a = alg.by_id["A"]
+    alg.commit(req("R1", 0, 0, 9), a)
+    a.advance(8.0)                                   # doors done, moving up to 9
+    assert a.phase == MOVING
+    _, v = a._sv(8.0)
+    # the real car is a little behind (last floor passed: 1) and has an extra stop at 6
+    alg.on_state(ElevatorState("A", 8.0, 1, (6, 9)))
+    assert alg.resyncs == 1
+    assert a.phase == MOVING and a.m_x0 == 1.0 and a.m_target == 6 and a.m_v0 == v > 0
+
+
+def test_resync_lets_doors_on_the_reported_floor_finish():
+    alg = configured(EtaInsertion)
+    a = alg.by_id["A"]
+    alg.commit(req("R1", 0, 0, 9), a)
+    a.advance(2.5)
+    assert a.phase == OPEN
+    t_end = a.t_end
+    alg.on_state(ElevatorState("A", 2.5, 0, (4, 9)))  # unknown stop at 4: a phantom, doors untouched
+    assert alg.resyncs == 1 and a.phase == OPEN and a.t_end == t_end
+
+
+def test_oracle_reads_the_real_cars_without_changing_them(cfg, run):
+    reqs = generate_requests(cfg, run)
+    base = simulate(cfg, run, reqs, EtaInsertion())
+    orc = simulate(cfg, run, reqs, EtaOracle())
+    assert orc.metrics.delivered == base.metrics.delivered == len(reqs)
+    assert len(orc.rows) == 3 * len(reqs)
 
 
 def test_empty_report_on_another_floor_moves_the_idle_twin():

@@ -1,6 +1,7 @@
 #include "dispatcher.h"
 
 #include <algorithm>
+#include <cmath>
 #include <new>
 
 #include "json.h"
@@ -52,8 +53,20 @@ void resync(Car& car, const StateMsg& s) {
     }
     car.onboard.swap(onboard);
     car.waiting.swap(waiting);
-    car.floor = s.floor;
     car.now = t;
+    // motion: see algorithms.resync
+    if (car.phase == MOVING && !q.empty() && (q[0] - s.floor) * car.dir > 0) {
+        double sDone, v;
+        car.sv(t, sDone, v);
+        double x = (double)s.floor;
+        double vb = std::sqrt(2.0 * car.a * std::fabs((double)q[0] - x));
+        if (v > vb) v = vb;
+        car.floor = s.floor;
+        car.startMove(t, x, v, q[0]);
+        return;
+    }
+    if ((car.phase == OPENING || car.phase == OPEN || car.phase == CLOSING) && car.floor == s.floor) return;
+    car.floor = s.floor;
     if (!q.empty()) car.dir = q[0] > s.floor ? 1 : (q[0] < s.floor ? -1 : 0);
     else car.dir = 0;
     car.plan(t);
@@ -150,6 +163,9 @@ std::string Dispatcher::handle(const std::string& raw, const char* firmwareId, C
     if (line == "STATS")
         return "STATS " + std::to_string(lastUs_) + " " + std::to_string(maxUs_) + " " + std::to_string(requests_) +
                " " + std::to_string(resyncs_);
+    // SYNC <token> -> SYNC <token>: lets the PC skip replies left over from an
+    // earlier session on the serial link (see transport.SerialTransport.open).
+    if (line.rfind("SYNC ", 0) == 0 && line.size() <= 64) return line;
     if (line == "RESET") {
         configured_ = false;
         configLine_.clear();

@@ -90,3 +90,8 @@ def test_cli_errors_exit_with_2(files, capsys):
     assert main(["simulate", "--config", str(files / "b.json"), "--run", str(files / "run.json"),
                  "--requests", str(q), "--out", str(files / "o.csv")]) == 2
     assert "not a floor" in capsys.readouterr().err
+    typo = files / "reqests.csv"                      # a mistyped path is an error, never a new file
+    assert main(["simulate", "--config", str(files / "b.json"), "--run", str(files / "run.json"),
+                 "--requests", str(typo)]) == 2
+    assert "not found" in capsys.readouterr().err and not typo.exists()
+    assert main(["validate", "--config", str(files / "b.json"), "--requests", str(typo)]) == 2

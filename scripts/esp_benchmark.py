@@ -110,8 +110,9 @@ def main(argv=None) -> None:
     lines += ["", "The cost grows with the riders already assigned (each call predicts every eligible car "
               "with and without the new rider). In the main scenario (4 cars, 520 calls) a whole call "
               "(4 states + the request over USB) takes about 12 ms, and the board's output file is identical "
-              "to Python's (`output/esp32_s3/`). The last case is the largest load the limits allow: under "
-              "one second, still acceptable for a destination panel."]
+              "to Python's (`output/esp32_s3/`). The last case is the largest load the limits allow (1000 "
+              "riders on a single one-person car): about 1.2 s, slow but still an answer; realistic loads take "
+              "a few to a few tens of milliseconds."]
     text = "\n".join(lines) + "\n"
     if args.out != "-":
         Path(args.out).write_text(text, encoding="utf-8")

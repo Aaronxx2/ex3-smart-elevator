@@ -3,7 +3,7 @@ import math
 
 import pytest
 
-from elevator_sim.car import CLOSING, IDLE, MOVING, OPEN, OPENING, Car, Rider, profile, scan_order, travel_time
+from elevator_sim.car import CLOSING, IDLE, MOVING, OPEN, OPENING, Car, Rider, profile, travel_time
 from tests.conftest import elevator, make_cfg
 
 
@@ -123,11 +123,68 @@ def test_idle_car_reopens_for_a_call_on_its_floor():
 
 
 # ---------------------------------------------------------- stop order
-def test_scan_order():
-    assert scan_order({2, 8, 5}, 4, 1) == [5, 8, 2]
-    assert scan_order({2, 8, 5}, 4, -1) == [2, 5, 8]
-    assert scan_order({2, 6}, 4, 0) == [6, 2]           # tie -> upper
-    assert scan_order({4, 1}, 4, 1) == [4, 1]
+def events(c):
+    return [(k, r.rid, f) for k, r, _, f in c.log if k in ("PICKUP", "DROPOFF")]
+
+
+def test_car_going_up_does_not_take_a_rider_going_down():
+    c = car()
+    c.assign(Rider("a", 0, 9, 1.0), 0.0)
+    while c.phase != MOVING:
+        c.fire()
+    c.assign(Rider("b", 5, 2, 1.0), c.m_t0 + 0.5)
+    assert c.m_target == 9                              # passes floor 5 without stopping
+    assert c.queue() == [9, 5, 2]
+    run_until_idle(c)
+    assert events(c) == [("PICKUP", "a", 0), ("DROPOFF", "a", 9), ("PICKUP", "b", 5), ("DROPOFF", "b", 2)]
+
+
+def test_riders_of_one_floor_going_opposite_ways_board_on_separate_passes():
+    c = car(initial_floor=4)
+    c.assign(Rider("up", 4, 8, 1.0), 0.0)
+    c.assign(Rider("down", 4, 1, 1.0), 0.0)
+    run_until_idle(c)
+    assert events(c) == [("PICKUP", "up", 4), ("DROPOFF", "up", 8), ("PICKUP", "down", 4), ("DROPOFF", "down", 1)]
+
+
+def test_car_turns_round_at_the_farthest_call_going_the_other_way():
+    c = car()
+    c.assign(Rider("a", 0, 3, 1.0), 0.0)
+    c.assign(Rider("c", 7, 5, 1.0), 0.0)
+    c.assign(Rider("d", 6, 2, 1.0), 0.0)
+    run_until_idle(c)
+    assert [f for k, _, f in events(c)] == [0, 3, 7, 6, 5, 2]
+
+
+def test_full_car_rejects_only_riders_going_its_way():
+    c = car(max_persons=1, initial_floor=3)
+    c.assign(Rider("a", 3, 5, 1.0), 0.0)
+    c.assign(Rider("b", 3, 6, 1.0), 0.0)               # same way, no room -> new call
+    c.assign(Rider("x", 3, 1, 1.0), 0.0)               # other way -> waits for the return pass
+    run_until_idle(c)
+    assert ("REJECT", "b") in [(k, r.rid) for k, r, *_ in c.log]
+    assert ("REJECT", "x") not in [(k, r.rid) for k, r, *_ in c.log]
+    assert ("PICKUP", "x", 3) in events(c)
+
+
+def test_queue_is_the_order_in_which_the_doors_will_open():
+    import random
+    rng = random.Random(3)
+    for trial in range(40):
+        c = car(initial_floor=rng.randint(0, 9), max_persons=20, max_weight_kg=2000)
+        for i in range(rng.randint(1, 8)):
+            src, dst = rng.sample(range(0, 10), 2)
+            c.assign(Rider(f"r{i}", src, dst, 1.0), c.now)
+            for _ in range(rng.randint(0, 6)):
+                if c.t_end < math.inf:
+                    c.fire()
+        q = c.queue()
+        opened = [c.floor] if c.phase == OPENING else []
+        while c.t_end < math.inf:
+            c.fire()
+            if c.phase == OPENING and (not opened or opened[-1] != c.floor):
+                opened.append(c.floor)
+        assert q == opened, trial
 
 
 def test_queue_reports_target_first_and_keeps_direction():

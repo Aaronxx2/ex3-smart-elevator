@@ -4,7 +4,7 @@
 // Line protocol (docs/protocol.md): one contract JSON object per line, each line
 // gets one reply line. SimulationConfig -> OK, ElevatorState -> OK,
 // Request -> Response, PING -> PONG <id>, STATS -> STATS <last_us> <max_us> <n>,
-// RESET -> OK, any error -> ERR <message>. This file has no Arduino / OS
+// RESET -> OK, SYNC <token> -> SYNC <token>, any error -> ERR <message>. This file has no Arduino / OS
 // dependency: it is compiled into the firmware and into the PC emulator.
 #pragma once
 
@@ -21,7 +21,7 @@ namespace elev {
 const size_t MAX_LINE = 16384;          // bytes per line, newline excluded
 const size_t MAX_RIDERS = 1024;         // riders remembered, all cars together
 const double PASSENGER_WEIGHT_KG = 75.0;
-const double PREDICT_HORIZON_S = 1e6;
+const double PREDICT_HORIZON_S = HORIZON_S;
 const double INFEASIBLE = 1e18;
 
 typedef uint64_t (*ClockUs)();

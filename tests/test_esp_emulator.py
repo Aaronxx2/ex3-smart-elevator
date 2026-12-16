@@ -6,6 +6,7 @@ It checks the C++ port and the PC <-> ESP link, not the ESP32 hardware (that
 one is checked by hand, see docs/06_testing_strategy.md). Skipped without g++.
 """
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -36,6 +37,8 @@ def free_port() -> int:
 @pytest.fixture(scope="module")
 def emulator_exe(tmp_path_factory):
     if shutil.which("g++") is None:
+        if os.environ.get("REQUIRE_EMULATOR"):          # set in CI: never skip silently
+            pytest.fail("g++ not installed but REQUIRE_EMULATOR is set")
         pytest.skip("g++ not installed")
     exe = tmp_path_factory.mktemp("emu") / ("esp_emulator" + (".exe" if sys.platform == "win32" else ""))
     cmd = ["g++", "-std=c++17", "-O2", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror", f"-I{LIB}",
@@ -231,6 +234,37 @@ def test_lost_connection_keeps_the_esp_state(emulator):
         alg.close()
     assert alg.stats()["reconnects"] >= 1
     assert res.rows == simulate(cfg, run, reqs, make_algorithm("eta")).rows
+
+
+def test_two_runs_in_a_row_on_the_same_esp_give_the_same_result(emulator, monkeypatch):
+    """Regression (found on the real board): the ESP keeps its model when it gets
+    the same configuration again (right for a reconnection), so a second run of
+    the same building started with the riders and clock of the first one and
+    took different decisions. Each run now starts with RESET."""
+    cfg = make_cfg()
+    run = remote_run(emulator, fallback=False)
+    reqs = generate_requests(cfg, run, seed=1)
+    local = simulate(cfg, run, reqs, make_algorithm("eta")).rows
+
+    def run_remote():
+        alg = make_algorithm("remote", run)
+        try:
+            return simulate(cfg, run, reqs, alg).rows
+        finally:
+            alg.close()
+
+    assert run_remote() == local
+    assert run_remote() == local                        # same ESP, second run: still identical
+
+    from elevator_sim.algorithms import RemoteAlgorithm
+    configure = RemoteAlgorithm.configure
+
+    def without_reset(self, c):
+        configure(self, c)
+        self._fresh = False
+
+    monkeypatch.setattr(RemoteAlgorithm, "configure", without_reset)
+    assert run_remote() != local                        # the bug this test guards against
 
 
 def test_esp_reboot_mid_run_is_survived(emulator_exe):

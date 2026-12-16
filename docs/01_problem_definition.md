@@ -53,7 +53,13 @@ minimising the mean alone could starve a few passengers.
 * A stop: doors open (`door_open_s`), passengers get off then on, each taking
   a boarding time drawn from a normal law `N(mean, std)` clamped at `min`,
   doors close (`door_close_s`).
-* Passengers board in call order while there is room.
+* **Direction:** at a stop the car first decides which way it will leave
+  (the way it was going if it still has stops that way, otherwise the way of
+  the first caller waiting on that floor). Only passengers going that way get
+  on, in call order, while there is room. A passenger going the other way
+  waits for the return pass: nobody rides the wrong way first.
+* Stop order: directional collective control (SCAN), see
+  [03_low_level_design.md](03_low_level_design.md).
 
 ## Why it is hard
 
@@ -70,11 +76,16 @@ So we use a greedy online rule with an exact model of the cars (method in
 
 ## Model simplifications (stated explicitly)
 
-* **Direction-agnostic boarding.** A waiting passenger gets on the car given to
-  them at its first stop on their floor, whatever the direction; a passenger
-  going down may ride up first. This is consistent with destination dispatch
-  (the passenger walks to the announced car) and the algorithm accounts for
-  the detour in its cost.
+* **The algorithm's model of the cars is rebuilt from reports.** The contract's
+  `ElevatorState` gives the last floor passed and the stop queue, but no speed
+  and no door state. When a report disagrees with the algorithm's model
+  ("twin"), the twin keeps moving if it was moving towards the first reported
+  stop, or lets its doors finish if they are working on the reported floor.
+  Otherwise, it is put at rest on the reported floor. In the main scenario,
+  that last case happened 26 times in 2080 reports. We measure the cost of
+  this approximation with an "oracle" that sees the real cars. It costs 1 to 4 %
+  of journey time up to twice the normal traffic, and 8 % at 2.5 times
+  ([07_results.md](07_results.md)).
 * **Passenger weight.** Fixed 75 kg per passenger for the weight limit
   (`passenger_weight_kg` in `config/run.json` for the simulator; the
   algorithm, which only receives contract data, also assumes 75 kg).

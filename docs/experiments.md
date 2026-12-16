@@ -5,55 +5,80 @@ Seeds 42–51 (10 request lists and boarding-time draws per scenario). Mean ± s
 
 | scenario | round_robin | nearest | nearest_load | eta_own | eta | eta vs eta_own | eta vs nearest_load |
 |---|---|---|---|---|---|---|---|
-| office tower, light (x0.5) | 35.1 ± 1.6 | 33.7 ± 0.9 | 32.1 ± 0.3 | 28.9 ± 0.5 | **28.2 ± 0.5** | -2 % | -12 % |
-| office tower, default (x1) | 57.6 ± 5.3 | 51.1 ± 3.4 | 43.7 ± 2.8 | 36.5 ± 1.6 | **35.6 ± 1.8** | -3 % | -19 % |
-| office tower, busy (x1.5) | 94.5 ± 5.5 | 95.2 ± 13.6 | 61.8 ± 3.1 | 49.3 ± 2.3 | **47.1 ± 1.1** | -4 % | -24 % |
-| office tower, heavy (x2) | 152.2 ± 15.7 | 205.7 ± 20.1 | 84.2 ± 5.4 | 68.0 ± 5.5 | **61.1 ± 3.9** | -10 % | -27 % |
-| office tower, overload (x2.5) | 238.5 ± 28.1 | 378.5 ± 59.1 | 116.8 ± 13.1 | 96.7 ± 14.3 | **78.5 ± 8.2** | -19 % | -33 % |
-| contract example (2 cars), x0.5 | 66.8 ± 4.6 | 69.8 ± 8.2 | 61.0 ± 3.8 | 55.2 ± 3.6 | **55.0 ± 3.8** | -0 % | -10 % |
+| office tower, light (x0.5) | 35.3 ± 1.6 | 34.5 ± 1.1 | 32.4 ± 0.8 | 29.0 ± 0.7 | **28.4 ± 0.6** | -2 % | -12 % |
+| office tower, default (x1) | 58.5 ± 5.6 | 50.0 ± 3.8 | 43.3 ± 2.0 | 36.6 ± 1.8 | **36.1 ± 1.6** | -1 % | -17 % |
+| office tower, busy (x1.5) | 97.5 ± 5.2 | 102.3 ± 12.5 | 59.9 ± 1.7 | 49.5 ± 1.4 | **48.3 ± 1.8** | -2 % | -19 % |
+| office tower, heavy (x2) | 169.2 ± 18.3 | 282.5 ± 49.2 | 79.7 ± 5.5 | 67.0 ± 5.5 | **60.9 ± 4.1** | -9 % | -24 % |
+| office tower, overload (x2.5) | 272.8 ± 33.0 | 578.4 ± 89.5 | 112.8 ± 13.5 | 99.1 ± 16.2 | **79.3 ± 9.4** | -20 % | -30 % |
+| contract example (2 cars), x0.5 | 68.8 ± 4.8 | 70.6 ± 8.1 | 61.9 ± 3.6 | 55.5 ± 3.6 | **55.5 ± 3.7** | +0 % | -10 % |
+
+### Paired comparison of eta with each algorithm (average journey time)
+
+Difference = eta − other, mean over the 10 seeds (negative: eta is better); wins = seeds where eta is better; p = two-sided paired t-test. `eta_oracle` is not a contract algorithm: it computes the same cost on the simulator's real cars, so the difference with it is what the twin's approximation costs.
+
+| scenario | vs | difference (s) | eta wins | p |
+|---|---|---|---|---|
+| office tower, light (x0.5) | eta_own | -0.64 | 9/10 | 0.002 |
+| office tower, light (x0.5) | nearest_load | -4.04 | 10/10 | < 0.001 |
+| office tower, light (x0.5) | eta_oracle | +0.16 | 2/10 | 0.074 |
+| office tower, default (x1) | eta_own | -0.53 | 9/10 | 0.058 |
+| office tower, default (x1) | nearest_load | -7.21 | 10/10 | < 0.001 |
+| office tower, default (x1) | eta_oracle | +0.75 | 0/10 | < 0.001 |
+| office tower, busy (x1.5) | eta_own | -1.13 | 7/10 | 0.074 |
+| office tower, busy (x1.5) | nearest_load | -11.61 | 10/10 | < 0.001 |
+| office tower, busy (x1.5) | eta_oracle | +1.78 | 0/10 | < 0.001 |
+| office tower, heavy (x2) | eta_own | -6.05 | 10/10 | < 0.001 |
+| office tower, heavy (x2) | nearest_load | -18.77 | 10/10 | < 0.001 |
+| office tower, heavy (x2) | eta_oracle | +1.75 | 1/10 | 0.003 |
+| office tower, overload (x2.5) | eta_own | -19.83 | 10/10 | < 0.001 |
+| office tower, overload (x2.5) | nearest_load | -33.50 | 10/10 | < 0.001 |
+| office tower, overload (x2.5) | eta_oracle | +5.92 | 0/10 | 0.003 |
+| contract example (2 cars), x0.5 | eta_own | +0.01 | 5/10 | 0.978 |
+| contract example (2 cars), x0.5 | nearest_load | -6.38 | 10/10 | < 0.001 |
+| contract example (2 cars), x0.5 | eta_oracle | -0.00 | 5/10 | 0.993 |
 
 ### 95th percentile of journey time
 
 | scenario | round_robin | nearest | nearest_load | eta_own | eta |
 |---|---|---|---|---|---|
-| office tower, light (x0.5) | 67.1 ± 6.7 | 65.4 ± 5.3 | 59.4 ± 2.0 | 48.5 ± 1.8 | 45.2 ± 2.1 |
-| office tower, default (x1) | 127.4 ± 18.1 | 123.8 ± 13.6 | 92.7 ± 11.1 | 72.5 ± 7.4 | 65.8 ± 6.2 |
-| office tower, busy (x1.5) | 210.6 ± 15.2 | 256.0 ± 62.9 | 141.1 ± 8.3 | 101.7 ± 7.0 | 92.3 ± 4.6 |
-| office tower, heavy (x2) | 411.2 ± 90.5 | 781.0 ± 156.3 | 187.9 ± 12.4 | 150.1 ± 16.6 | 122.9 ± 10.3 |
-| office tower, overload (x2.5) | 813.6 ± 126.9 | 1488.7 ± 327.7 | 292.5 ± 70.7 | 245.7 ± 67.0 | 169.6 ± 32.6 |
-| contract example (2 cars), x0.5 | 150.3 ± 15.9 | 161.5 ± 30.6 | 130.0 ± 17.5 | 114.5 ± 11.9 | 113.5 ± 12.9 |
+| office tower, light (x0.5) | 69.2 ± 7.4 | 66.5 ± 4.2 | 59.3 ± 3.4 | 50.0 ± 2.5 | 45.9 ± 2.6 |
+| office tower, default (x1) | 127.5 ± 16.3 | 119.6 ± 15.0 | 92.4 ± 8.3 | 71.2 ± 6.0 | 67.1 ± 5.5 |
+| office tower, busy (x1.5) | 219.6 ± 15.0 | 309.0 ± 59.7 | 131.8 ± 6.2 | 102.5 ± 6.1 | 93.6 ± 5.3 |
+| office tower, heavy (x2) | 523.7 ± 102.8 | 1117.6 ± 271.5 | 175.2 ± 13.9 | 146.7 ± 18.7 | 119.5 ± 10.5 |
+| office tower, overload (x2.5) | 966.8 ± 117.7 | 2420.3 ± 563.0 | 283.1 ± 75.7 | 265.6 ± 89.6 | 173.7 ± 40.0 |
+| contract example (2 cars), x0.5 | 153.9 ± 14.8 | 158.6 ± 29.6 | 134.3 ± 17.2 | 112.6 ± 12.1 | 111.2 ± 11.3 |
 
 ### Details
 
 | scenario | algorithm | calls | re-requests (full car) | undelivered | avg wait | avg journey | p95 | max | stops | floors travelled |
 |---|---|---|---|---|---|---|---|---|---|---|
-| office tower, light (x0.5) | round_robin | 2488 | 0 | 0 | 15.6 ± 1.2 | 35.1 ± 1.6 | 67.1 ± 6.7 | 138 | 450 | 3785 |
-| office tower, light (x0.5) | nearest | 2488 | 0 | 0 | 13.6 ± 0.6 | 33.7 ± 0.9 | 65.4 ± 5.3 | 133 | 444 | 3532 |
-| office tower, light (x0.5) | nearest_load | 2488 | 0 | 0 | 13.1 ± 0.4 | 32.1 ± 0.3 | 59.4 ± 2.0 | 102 | 451 | 3648 |
-| office tower, light (x0.5) | eta_own | 2488 | 0 | 0 | 10.4 ± 0.3 | 28.9 ± 0.5 | 48.5 ± 1.8 | 85 | 432 | 3185 |
-| office tower, light (x0.5) | eta | 2488 | 0 | 0 | 11.1 ± 0.3 | 28.2 ± 0.5 | 45.2 ± 2.1 | 85 | 445 | 3513 |
-| office tower, default (x1) | round_robin | 5018 | 2 | 0 | 26.4 ± 2.5 | 57.6 ± 5.3 | 127.4 ± 18.1 | 327 | 734 | 5214 |
-| office tower, default (x1) | nearest | 5018 | 5 | 0 | 20.6 ± 1.3 | 51.1 ± 3.4 | 123.8 ± 13.6 | 249 | 754 | 5154 |
-| office tower, default (x1) | nearest_load | 5018 | 0 | 0 | 18.3 ± 1.6 | 43.7 ± 2.8 | 92.7 ± 11.1 | 163 | 779 | 5714 |
-| office tower, default (x1) | eta_own | 5018 | 0 | 0 | 13.7 ± 0.8 | 36.5 ± 1.6 | 72.5 ± 7.4 | 158 | 763 | 5155 |
-| office tower, default (x1) | eta | 5018 | 0 | 0 | 14.8 ± 0.8 | 35.6 ± 1.8 | 65.8 ± 6.2 | 124 | 772 | 5697 |
-| office tower, busy (x1.5) | round_robin | 7522 | 257 | 0 | 46.0 ± 4.3 | 94.5 ± 5.5 | 210.6 ± 15.2 | 516 | 900 | 5233 |
-| office tower, busy (x1.5) | nearest | 7522 | 927 | 0 | 48.1 ± 11.9 | 95.2 ± 13.6 | 256.0 ± 62.9 | 558 | 922 | 5267 |
-| office tower, busy (x1.5) | nearest_load | 7522 | 12 | 0 | 26.0 ± 1.5 | 61.8 ± 3.1 | 141.1 ± 8.3 | 252 | 974 | 5904 |
-| office tower, busy (x1.5) | eta_own | 7522 | 0 | 0 | 19.4 ± 1.4 | 49.3 ± 2.3 | 101.7 ± 7.0 | 192 | 964 | 5664 |
-| office tower, busy (x1.5) | eta | 7522 | 0 | 0 | 20.3 ± 0.7 | 47.1 ± 1.1 | 92.3 ± 4.6 | 206 | 955 | 6060 |
-| office tower, heavy (x2) | round_robin | 10133 | 3171 | 0 | 97.8 ± 15.0 | 152.2 ± 15.7 | 411.2 ± 90.5 | 1298 | 1028 | 5206 |
-| office tower, heavy (x2) | nearest | 10133 | 6858 | 0 | 149.7 ± 20.1 | 205.7 ± 20.1 | 781.0 ± 156.3 | 1395 | 1027 | 5310 |
-| office tower, heavy (x2) | nearest_load | 10133 | 318 | 0 | 38.0 ± 3.6 | 84.2 ± 5.4 | 187.9 ± 12.4 | 454 | 1104 | 5336 |
-| office tower, heavy (x2) | eta_own | 10133 | 124 | 0 | 28.6 ± 3.7 | 68.0 ± 5.5 | 150.1 ± 16.6 | 476 | 1080 | 5308 |
-| office tower, heavy (x2) | eta | 10133 | 24 | 0 | 27.0 ± 1.8 | 61.1 ± 3.9 | 122.9 ± 10.3 | 253 | 1050 | 5678 |
-| office tower, overload (x2.5) | round_robin | 12554 | 10020 | 0 | 181.0 ± 27.0 | 238.5 ± 28.1 | 813.6 ± 126.9 | 1947 | 1116 | 5313 |
-| office tower, overload (x2.5) | nearest | 12554 | 19142 | 0 | 318.9 ± 57.6 | 378.5 ± 59.1 | 1488.7 ± 327.7 | 2627 | 1102 | 5333 |
-| office tower, overload (x2.5) | nearest_load | 12554 | 2548 | 0 | 64.6 ± 12.4 | 116.8 ± 13.1 | 292.5 ± 70.7 | 878 | 1175 | 4958 |
-| office tower, overload (x2.5) | eta_own | 12554 | 1654 | 0 | 49.5 ± 12.7 | 96.7 ± 14.3 | 245.7 ± 67.0 | 763 | 1149 | 4992 |
-| office tower, overload (x2.5) | eta | 12554 | 770 | 0 | 37.8 ± 6.3 | 78.5 ± 8.2 | 169.6 ± 32.6 | 394 | 1105 | 5309 |
-| contract example (2 cars), x0.5 | round_robin | 2458 | 1 | 0 | 31.5 ± 2.9 | 66.8 ± 4.6 | 150.3 ± 15.9 | 304 | 356 | 2552 |
-| contract example (2 cars), x0.5 | nearest | 2458 | 16 | 0 | 31.5 ± 3.8 | 69.8 ± 8.2 | 161.5 ± 30.6 | 308 | 350 | 2337 |
-| contract example (2 cars), x0.5 | nearest_load | 2458 | 0 | 0 | 27.9 ± 2.4 | 61.0 ± 3.8 | 130.0 ± 17.5 | 217 | 358 | 2484 |
-| contract example (2 cars), x0.5 | eta_own | 2458 | 0 | 0 | 24.9 ± 2.2 | 55.2 ± 3.6 | 114.5 ± 11.9 | 193 | 361 | 2466 |
-| contract example (2 cars), x0.5 | eta | 2458 | 0 | 0 | 25.0 ± 2.2 | 55.0 ± 3.8 | 113.5 ± 12.9 | 211 | 363 | 2507 |
+| office tower, light (x0.5) | round_robin | 2488 | 0 | 0 | 17.2 ± 1.3 | 35.3 ± 1.6 | 69.2 ± 7.4 | 127 | 455 | 3790 |
+| office tower, light (x0.5) | nearest | 2488 | 0 | 0 | 14.7 ± 0.9 | 34.5 ± 1.1 | 66.5 ± 4.2 | 139 | 441 | 3310 |
+| office tower, light (x0.5) | nearest_load | 2488 | 0 | 0 | 13.9 ± 0.8 | 32.4 ± 0.8 | 59.3 ± 3.4 | 103 | 454 | 3535 |
+| office tower, light (x0.5) | eta_own | 2488 | 0 | 0 | 11.5 ± 0.7 | 29.0 ± 0.7 | 50.0 ± 2.5 | 87 | 442 | 3274 |
+| office tower, light (x0.5) | eta | 2488 | 0 | 0 | 11.7 ± 0.5 | 28.4 ± 0.6 | 45.9 ± 2.6 | 81 | 450 | 3573 |
+| office tower, default (x1) | round_robin | 5018 | 2 | 0 | 33.1 ± 4.2 | 58.5 ± 5.6 | 127.5 ± 16.3 | 241 | 744 | 5236 |
+| office tower, default (x1) | nearest | 5018 | 9 | 0 | 24.1 ± 2.5 | 50.0 ± 3.8 | 119.6 ± 15.0 | 270 | 759 | 5060 |
+| office tower, default (x1) | nearest_load | 5018 | 0 | 0 | 20.9 ± 1.5 | 43.3 ± 2.0 | 92.4 ± 8.3 | 181 | 794 | 5527 |
+| office tower, default (x1) | eta_own | 5018 | 0 | 0 | 16.2 ± 1.5 | 36.6 ± 1.8 | 71.2 ± 6.0 | 144 | 780 | 5256 |
+| office tower, default (x1) | eta | 5018 | 0 | 0 | 17.0 ± 1.3 | 36.1 ± 1.6 | 67.1 ± 5.5 | 152 | 781 | 5755 |
+| office tower, busy (x1.5) | round_robin | 7522 | 199 | 0 | 60.9 ± 4.5 | 97.5 ± 5.2 | 219.6 ± 15.0 | 935 | 910 | 5200 |
+| office tower, busy (x1.5) | nearest | 7522 | 777 | 0 | 65.6 ± 11.8 | 102.3 ± 12.5 | 309.0 ± 59.7 | 938 | 924 | 5156 |
+| office tower, busy (x1.5) | nearest_load | 7522 | 1 | 0 | 31.6 ± 1.5 | 59.9 ± 1.7 | 131.8 ± 6.2 | 247 | 1000 | 5809 |
+| office tower, busy (x1.5) | eta_own | 7522 | 0 | 0 | 24.2 ± 1.3 | 49.5 ± 1.4 | 102.5 ± 6.1 | 192 | 981 | 5728 |
+| office tower, busy (x1.5) | eta | 7522 | 0 | 0 | 25.4 ± 1.6 | 48.3 ± 1.8 | 93.6 ± 5.3 | 175 | 961 | 6107 |
+| office tower, heavy (x2) | round_robin | 10133 | 2349 | 0 | 129.4 ± 18.1 | 169.2 ± 18.3 | 523.7 ± 102.8 | 1428 | 1032 | 5107 |
+| office tower, heavy (x2) | nearest | 10133 | 6465 | 0 | 238.6 ± 48.9 | 282.5 ± 49.2 | 1117.6 ± 271.5 | 2207 | 1015 | 4862 |
+| office tower, heavy (x2) | nearest_load | 10133 | 112 | 0 | 45.8 ± 5.1 | 79.7 ± 5.5 | 175.2 ± 13.9 | 1002 | 1114 | 5327 |
+| office tower, heavy (x2) | eta_own | 10133 | 63 | 0 | 35.7 ± 4.6 | 67.0 ± 5.5 | 146.7 ± 18.7 | 415 | 1090 | 5362 |
+| office tower, heavy (x2) | eta | 10133 | 20 | 0 | 33.5 ± 3.4 | 60.9 ± 4.1 | 119.5 ± 10.5 | 261 | 1051 | 5813 |
+| office tower, overload (x2.5) | round_robin | 12554 | 6905 | 0 | 230.4 ± 32.9 | 272.8 ± 33.0 | 966.8 ± 117.7 | 1895 | 1120 | 5026 |
+| office tower, overload (x2.5) | nearest | 12554 | 18912 | 0 | 531.6 ± 88.9 | 578.4 ± 89.5 | 2420.3 ± 563.0 | 3556 | 1131 | 4987 |
+| office tower, overload (x2.5) | nearest_load | 12554 | 1256 | 0 | 74.7 ± 13.3 | 112.8 ± 13.5 | 283.1 ± 75.7 | 1204 | 1187 | 4925 |
+| office tower, overload (x2.5) | eta_own | 12554 | 1013 | 0 | 62.8 ± 15.6 | 99.1 ± 16.2 | 265.6 ± 89.6 | 1228 | 1159 | 5008 |
+| office tower, overload (x2.5) | eta | 12554 | 378 | 0 | 47.6 ± 8.6 | 79.3 ± 9.4 | 173.7 ± 40.0 | 562 | 1101 | 5449 |
+| contract example (2 cars), x0.5 | round_robin | 2458 | 0 | 0 | 40.9 ± 4.1 | 68.8 ± 4.8 | 153.9 ± 14.8 | 258 | 362 | 2558 |
+| contract example (2 cars), x0.5 | nearest | 2458 | 11 | 0 | 41.0 ± 6.0 | 70.6 ± 8.1 | 158.6 ± 29.6 | 439 | 358 | 2375 |
+| contract example (2 cars), x0.5 | nearest_load | 2458 | 0 | 0 | 35.5 ± 2.7 | 61.9 ± 3.6 | 134.3 ± 17.2 | 224 | 365 | 2485 |
+| contract example (2 cars), x0.5 | eta_own | 2458 | 0 | 0 | 31.1 ± 2.8 | 55.5 ± 3.6 | 112.6 ± 12.1 | 205 | 370 | 2484 |
+| contract example (2 cars), x0.5 | eta | 2458 | 0 | 0 | 31.2 ± 3.2 | 55.5 ± 3.7 | 111.2 ± 11.3 | 205 | 369 | 2525 |

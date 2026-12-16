@@ -31,7 +31,8 @@ uses the same code as the simulated cars, so it includes:
 * door opening and closing times;
 * boarding and alighting with mean times, in call order, with the capacity
   (a rider who does not fit waits for the next visit in a prediction);
-* the SCAN stop order and the turn-backs it implies;
+* the directional stop order (SCAN): riders going the other way wait for the
+  return pass, so a call against the car's direction is correctly expensive;
 * phantom riders for stops reported by the car that the algorithm cannot
   explain.
 
@@ -70,13 +71,13 @@ Measured on the PC emulator (C++, `-O2`, `scripts/esp_benchmark.py`):
 | case | compute per call |
 |---|---|
 | typical: 4 cars, 20 riders, 21 floors | 0.02 ms |
-| busy: 4 cars, 160 riders | 0.15 ms |
-| 16 cars, 512 riders | 0.29 ms |
-| 1 car of 1 person, 255 riders | 0.53 ms |
-| worst found: 1 car of 1 person, 1000 riders, 2001 floors | 7.9 ms |
+| busy: 4 cars, 160 riders | 0.07 ms |
+| 16 cars, 512 riders | 0.15 ms |
+| 1 car of 1 person, 255 riders | 0.50 ms |
+| worst found: 1 car of 1 person, 1000 riders, 2001 floors | 3.8 ms |
 
 The real ESP32-S3 figures are in [esp32_measurements.md](esp32_measurements.md).
-In the simulations Python takes about 0.08 ms per call.
+In the simulations Python takes about 0.1 ms per call (4 state reports + 1 decision).
 
 ## Why not something else?
 
@@ -95,5 +96,5 @@ In the simulations Python takes about 0.08 ms per call.
   car back to the lobby before the morning peak).
 * It optimises the mean journey time; a weight on waiting time or a fairness
   term could be added to the cost.
-* The car rules (SCAN, direction-agnostic boarding) are fixed; an algorithm
+* The car rules (directional SCAN) are fixed; an algorithm
   that also chooses the stop order could do better.

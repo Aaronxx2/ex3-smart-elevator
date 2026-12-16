@@ -9,7 +9,8 @@
 
 Common options: --config (contract file, default config/building.json),
 --run (run settings, default config/run.json), --requests (default
-data/requests.csv, generated if missing).
+data/requests.csv, generated only if that default file is missing: a
+--requests path that does not exist is an error).
 NAME: round_robin, nearest, nearest_load, eta_own, eta, remote.
 ESP link: WiFi/TCP (--host/--port) or the board's USB cable (--serial COM5).
 Errors print "error: ..." and exit with code 2.
@@ -49,7 +50,12 @@ def _load(args):
 
 
 def _requests(args, cfg, run):
-    path = Path(args.requests)
+    if args.requests is not None:                   # given explicitly: must exist (a typo is an error)
+        path = Path(args.requests)
+        if not path.is_file():
+            raise FileNotFoundError(f"requests file {path} not found (run 'generate --out {path}' first)")
+        return read_requests(path)
+    path = Path(DEFAULT_REQUESTS)
     if not path.exists():
         print(f"{path} not found -> generating it from {args.config} and {args.run}")
         write_requests(generate_requests(cfg, run), path)
@@ -166,7 +172,9 @@ def cmd_validate(args) -> None:
     cfg = SimulationConfig.load(args.config)
     print(f"{args.config}: valid contract config ({cfg.building.name}, "
           f"{len(cfg.building.elevators)} elevators, floors {cfg.building.floors.lowest}..{cfg.building.floors.highest})")
-    if args.requests and Path(args.requests).exists():
+    if args.requests:
+        if not Path(args.requests).is_file():
+            raise FileNotFoundError(f"requests file {args.requests} not found")
         reqs = read_requests(args.requests)
         for i, r in enumerate(reqs):
             cfg.check_request(r)
@@ -196,7 +204,8 @@ def main(argv=None) -> int:
         p.add_argument("--config", default=DEFAULT_CONFIG, help="contract config (seed + building)")
         p.add_argument("--run", default=DEFAULT_RUN, help="run settings (traffic, algorithm, ESP link)")
         if requests:
-            p.add_argument("--requests", default=DEFAULT_REQUESTS)
+            p.add_argument("--requests", default=None,
+                           help=f"request list (default {DEFAULT_REQUESTS}, generated if that file is missing)")
         p.add_argument("--host", help="ESP32 / emulator host (overrides the run config)")
         p.add_argument("--port", type=int, help="ESP32 / emulator port")
         p.add_argument("--serial", metavar="COMx", help="talk to the ESP32 over its USB serial port")

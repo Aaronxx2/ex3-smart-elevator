@@ -22,7 +22,7 @@
 #include "dispatcher.h"
 #include "wifi_config.h"
 
-static const char* FIRMWARE_ID = "esp32-elevator-allocator/2.0";
+static const char* FIRMWARE_ID = "esp32-elevator-allocator/2.1";
 static const uint16_t PORT = 5000;
 static const uint32_t WIFI_ATTEMPT_MS = 15000;   // give up an attempt after this
 static const uint32_t WIFI_RETRY_MS = 30000;     // then retry this often

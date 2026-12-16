@@ -28,39 +28,12 @@ Profile profile(double dist, double v0, double a, double vmax) {
     return p;
 }
 
-static bool has(const std::vector<int>& v, int x) { return std::find(v.begin(), v.end(), x) != v.end(); }
-
-static void addUnique(std::vector<int>& v, int x) {
-    if (!has(v, x)) v.push_back(x);
-}
-
-std::vector<int> scanOrder(std::vector<int> stops, int ref, int d) {
-    std::vector<int> out;
-    auto it = std::find(stops.begin(), stops.end(), ref);
-    if (it != stops.end()) {
-        out.push_back(ref);
-        stops.erase(it);
+// car.py _nearer: the stop nearer to f (ties: the upper one)
+static void nearer(bool& found, int& best, int s, int f) {
+    if (!found || std::abs(s - f) < std::abs(best - f) || (std::abs(s - f) == std::abs(best - f) && s > best)) {
+        best = s;
+        found = true;
     }
-    if (stops.empty()) return out;
-    if (d == 0) {
-        int nearS = stops[0];
-        for (int s : stops) {
-            int ds = std::abs(s - ref), dn = std::abs(nearS - ref);
-            if (ds < dn || (ds == dn && s > nearS)) nearS = s;
-        }
-        d = nearS > ref ? 1 : -1;
-    }
-    std::vector<int> ahead, behind;
-    for (int s : stops) {
-        if ((s - ref) * d > 0) ahead.push_back(s);
-        else if ((s - ref) * d < 0) behind.push_back(s);
-    }
-    auto byDist = [ref](int x, int y) { return std::abs(x - ref) < std::abs(y - ref); };
-    std::sort(ahead.begin(), ahead.end(), byDist);
-    std::sort(behind.begin(), behind.end(), byDist);
-    out.insert(out.end(), ahead.begin(), ahead.end());
-    out.insert(out.end(), behind.begin(), behind.end());
-    return out;
 }
 
 Car::Car(const ElevatorSpec* s, int capacity)
@@ -117,49 +90,72 @@ void Car::startMove(double t, double x0, double v0, int target) {
     tEnd = t + (mT1 + mT2 + mT3);
 }
 
-std::vector<int> Car::stopSet() const {
-    std::vector<int> s;
-    for (const Rider& r : onboard) addUnique(s, r.dst);
-    if ((int)onboard.size() < cap)
-        for (const Rider& r : waiting) addUnique(s, r.src);
-    std::sort(s.begin(), s.end());
-    return s;
+bool Car::nextStop(int f, int d, int& out) const {
+    bool room = (int)onboard.size() < cap;
+    bool found = false;
+    int best = 0;
+    if (d == 0) {
+        for (const Rider& r : onboard) nearer(found, best, r.dst, f);
+        if (room)
+            for (const Rider& r : waiting) nearer(found, best, r.src, f);
+        out = best;
+        return found;
+    }
+    const int dirs[2] = {d, -d};
+    for (int e : dirs) {
+        found = false;
+        for (const Rider& r : onboard)
+            if ((r.dst - f) * e >= 0) nearer(found, best, r.dst, f);
+        if (room)
+            for (const Rider& r : waiting)
+                if ((r.src - f) * e >= 0 && rdir(r) == e) nearer(found, best, r.src, f);
+        if (found) {
+            out = best;
+            return true;
+        }
+        bool hasFar = false;
+        int far = 0;
+        if (room)
+            for (const Rider& r : waiting)
+                if ((r.src - f) * e > 0 && (!hasFar || std::abs(r.src - f) > std::abs(far - f))) {
+                    far = r.src;
+                    hasFar = true;
+                }
+        if (hasFar) {
+            out = far;
+            return true;
+        }
+    }
+    return false;
+}
+
+int Car::departDir() const {
+    int f = floor, d = dir;
+    if (d != 0) {
+        bool room = (int)onboard.size() < cap;
+        for (const Rider& r : onboard)
+            if ((r.dst - f) * d > 0) return d;
+        for (const Rider& r : waiting)
+            if ((r.src == f && rdir(r) == d) || (room && (r.src - f) * d > 0)) return d;
+    }
+    for (const Rider& r : waiting)
+        if (r.src == f) return rdir(r);
+    return (!onboard.empty() || !waiting.empty()) ? -d : 0;
 }
 
 void Car::plan(double t) {
-    std::vector<int> stops = stopSet();
-    if (stops.empty()) {
+    int f = floor;
+    int target;
+    if (!nextStop(f, dir, target)) {
         phase = IDLE;
         dir = 0;
         tEnd = INF;
-        return;
-    }
-    int f = floor;
-    if (has(stops, f)) {
+    } else if (target == f) {
         phase = OPENING;
         tEnd = t + spec->doorOpenS;
-        return;
+    } else {
+        startMove(t, (double)f, 0.0, target);
     }
-    bool found = false;
-    int target = 0;
-    if (dir != 0) {
-        for (int s : stops) {
-            if ((s - f) * dir > 0 && (!found || std::abs(s - f) < std::abs(target - f))) {
-                target = s;
-                found = true;
-            }
-        }
-    }
-    if (!found) {
-        for (int s : stops) {
-            if (!found || std::abs(s - f) < std::abs(target - f) ||
-                (std::abs(s - f) == std::abs(target - f) && s > target)) {
-                target = s;
-                found = true;
-            }
-        }
-    }
-    startMove(t, (double)f, 0.0, target);
 }
 
 void Car::fire() {
@@ -181,9 +177,10 @@ void Car::fire() {
             }
         }
         onboard.swap(keep);
+        dir = departDir();
         std::vector<Rider> rest;
         for (const Rider& r : waiting) {
-            if (r.src == floor && (int)onboard.size() < cap) {
+            if (r.src == floor && rdir(r) == dir && (int)onboard.size() < cap) {
                 onboard.push_back(r);
                 busy += r.bt;
             } else {
@@ -197,7 +194,7 @@ void Car::fire() {
         if (!keepRejected) {
             std::vector<Rider> rest;
             for (const Rider& r : waiting)
-                if (r.src != floor) rest.push_back(r);
+                if (!(r.src == floor && rdir(r) == dir)) rest.push_back(r);
             waiting.swap(rest);
         }
         phase = CLOSING;
@@ -218,13 +215,14 @@ void Car::assign(const Rider& r, double t) {
     if (phase == IDLE) {
         plan(t);
     } else if (phase == OPEN) {
-        if (r.src == floor && (int)onboard.size() < cap) {
+        if (r.src == floor && (int)onboard.size() < cap && (dir == 0 || rdir(r) == dir)) {
             waiting.pop_back();
             onboard.push_back(r);
+            dir = rdir(r);
             tEnd = tEnd + r.bt;
         }
     } else if (phase == MOVING) {
-        if ((int)onboard.size() < cap) retarget(t, r.src);
+        if ((int)onboard.size() < cap && rdir(r) == dir) retarget(t, r.src);
     }
 }
 
@@ -244,16 +242,17 @@ int Car::lastFloor(double t) const {
     return dir > 0 ? (int)std::floor(x + 1e-9) : (int)std::ceil(x - 1e-9);
 }
 
+// car.py queue(): floors where the doors will open, in order, if no new rider comes.
 std::vector<int> Car::queue() const {
-    std::vector<int> stops;
-    for (const Rider& r : onboard) addUnique(stops, r.dst);
-    for (const Rider& r : waiting) addUnique(stops, r.src);
-    int ref = floor;
-    if (phase == MOVING) {
-        ref = mTarget;
-        addUnique(stops, ref);
+    Car c = cloneForPrediction();
+    std::vector<int> out;
+    if (c.phase == OPENING) out.push_back(c.floor);
+    double deadline = c.now + HORIZON_S;
+    while (c.tEnd < INF && c.tEnd <= deadline) {
+        c.fire();
+        if (c.phase == OPENING && (out.empty() || out.back() != c.floor)) out.push_back(c.floor);
     }
-    return scanOrder(stops, ref, dir);
+    return out;
 }
 
 }  // namespace elev
