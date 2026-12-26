@@ -2,37 +2,191 @@
 
 ## Classes
 
-```
-contract.py                                   config.py
- ├ Floors(floors, as_range)                    ├ RunConfig(traffic, simulation, esp)
- ├ BoardingTime(mean, std, min).sample(z)      ├ TrafficConfig / TrafficPeriod / TrafficMix
- ├ ElevatorSpec(id, floors, ..., boarding)     ├ SimulationSettings(algorithm, max_drain_s,
- │    serves(src, dst), capacity(weight)       │     passenger_weight_kg, frame_interval_s)
- ├ Building(name, floors, elevators, metadata) └ EspConfig(host, port, timeout_s, retries,
- ├ SimulationConfig(seed, building)                  retry_interval_s, fallback, transport, ...)
- │    from_dict / load / check_rules
- │    check_request (rule 6) / check_response (rule 8)
- ├ Request / Response / ElevatorState   (from_dict, to_dict: strict)
- └ ContractError(ValueError)
+### Simulator, cars and algorithms
 
-car.py                                        algorithms.py
- ├ Rider(rid, src, dst, bt, t_call, origin)    ├ Algorithm (ABC): configure / on_state / on_request
- ├ profile(dist, v0, a, vmax), travel_time     ├ TwinAlgorithm: cars (twins), resync, commit,
- ├ rdir(rider): +1 up, -1 down                 │    choose(r, eligible) -> Car   (abstract)
- └ Car                                         │   ├ RoundRobin
-     phase: IDLE | MOVING | OPENING | OPEN |   │   ├ Nearest ── NearestLoad
-            CLOSING, t_end, now, dir, floor    │   └ EtaInsertion ── EtaOwn
-     onboard, waiting (call order)             ├ predict(car, extra) -> (Σ drop-off times, extra's)
-     motion segment m_*                        ├ resync(car, state)
-     fire()   end the current phase            ├ EtaOracle (experiments only: reads the real cars)
-     _next_stop(f, d), _depart_dir()           └ RemoteAlgorithm (TCP / serial, shadow EtaInsertion)
-     advance(t), assign(rider, t)
-     position(t), last_floor(t), queue()       simulator.py
-     clone(keep_rejected)                       ├ Simulator(cfg, run, requests, algorithm).run()
-                                                ├ OutputRow, Trip, Metrics, Frame, SimulationResult
-io_formats.py   generator.py   gui.py           └ AllocationError
-protocol.py (dumps, decode_response)   transport.py (TcpTransport, SerialTransport)
+```mermaid
+classDiagram
+    direction TB
+    class Simulator {
+        +cars: list~Car~
+        +algorithm: Algorithm
+        +rows: list~OutputRow~
+        +run() SimulationResult
+    }
+    class SimulationResult {
+        +rows: list~OutputRow~
+        +trips: list~Trip~
+        +frames: list~Frame~
+        +metrics: Metrics
+    }
+    class Car {
+        +spec: ElevatorSpec
+        +floor: int
+        +dir: int
+        +phase: int
+        +t_end: float
+        +assign(rider, t)
+        +advance(t)
+        +fire()
+        +position(t) float
+        +queue() list~int~
+        +clone(keep_rejected) Car
+    }
+    class Rider {
+        +rid: str
+        +src: int
+        +dst: int
+        +bt: float
+    }
+    class Algorithm {
+        <<abstract>>
+        +configure(cfg)*
+        +on_state(state)*
+        +on_request(request)* Response
+        +stats() dict
+        +close()
+    }
+    class TwinAlgorithm {
+        <<abstract>>
+        +cars: list~Car~
+        +choose(request, eligible)* Car
+        +commit(request, car)
+    }
+    class RoundRobin {
+        +choose(request, eligible) Car
+    }
+    class Nearest {
+        +cost(car, request) float
+    }
+    class NearestLoad {
+        +cost(car, request) float
+    }
+    class EtaInsertion {
+        +cost(car, request) float
+    }
+    class EtaOwn {
+        +cost(car, request) float
+    }
+    class EtaOracle {
+        +bind_true_cars(cars)
+    }
+    class RemoteAlgorithm {
+        +shadow: EtaInsertion
+        +ping() str
+    }
+    class TcpTransport {
+        +open()
+        +send(line)
+        +readline() str
+        +close()
+    }
+    class SerialTransport {
+        +open()
+        +send(line)
+        +readline() str
+        +close()
+    }
+
+    Simulator --> "1" Algorithm : asks
+    Simulator *-- "1..*" Car : simulated cars
+    Simulator ..> SimulationResult : creates
+    Car o-- "0..*" Rider : onboard, waiting
+    Algorithm <|-- TwinAlgorithm
+    Algorithm <|-- RemoteAlgorithm
+    TwinAlgorithm *-- "1..*" Car : model of each car
+    TwinAlgorithm <|-- RoundRobin
+    TwinAlgorithm <|-- Nearest
+    TwinAlgorithm <|-- EtaInsertion
+    Nearest <|-- NearestLoad
+    EtaInsertion <|-- EtaOwn
+    EtaInsertion <|-- EtaOracle
+    RemoteAlgorithm *-- "1" EtaInsertion : local copy
+    RemoteAlgorithm ..> TcpTransport : WiFi
+    RemoteAlgorithm ..> SerialTransport : USB
 ```
+
+`EtaInsertion` is our algorithm (`eta`). `EtaOracle` is used only in the
+experiments.
+
+### Contract data (`contract.py`)
+
+```mermaid
+classDiagram
+    direction LR
+    class SimulationConfig {
+        +seed: int
+        +building: Building
+        +load(path)$ SimulationConfig
+        +from_dict(d)$ SimulationConfig
+        +check_rules()
+        +check_request(request)
+        +check_response(request, response) ElevatorSpec
+    }
+    class Building {
+        +name: str
+        +floors: Floors
+        +elevators: tuple~ElevatorSpec~
+        +metadata: BuildingMetadata
+        +lobby: int
+    }
+    class ElevatorSpec {
+        +id: str
+        +floors: Floors
+        +initial_floor: int
+        +max_persons: int
+        +max_weight_kg: float
+        +serves(src, dst) bool
+        +capacity(passenger_weight_kg) int
+    }
+    class BoardingTime {
+        +mean: float
+        +std: float
+        +min: float
+        +sample(z) float
+    }
+    class Floors {
+        +floors: tuple~int~
+        +lowest: int
+        +highest: int
+    }
+    class Request {
+        +request_id: str
+        +time_s: float
+        +src: int
+        +dst: int
+    }
+    class Response {
+        +request_id: str
+        +elevator_id: str
+    }
+    class ElevatorState {
+        +elevator_id: str
+        +time_s: float
+        +floor: int
+        +queue: tuple~int~
+        +persons: int
+        +load_kg: float
+    }
+
+    SimulationConfig *-- "1" Building
+    Building *-- "1..*" ElevatorSpec
+    Building *-- "1" Floors
+    ElevatorSpec *-- "1" Floors
+    ElevatorSpec *-- "1" BoardingTime
+    Response ..> Request : answers
+    Response ..> ElevatorSpec : elevator_id
+    ElevatorState ..> ElevatorSpec : elevator_id
+```
+
+### Other modules
+
+| Module | Content |
+|---|---|
+| `config.py` | `RunConfig` (from `config/run.json`), made of `TrafficConfig`, `SimulationSettings` and `EspConfig` |
+| `generator.py` | `generate_requests(cfg, run, seed)` |
+| `io_formats.py` | reads and writes `requests.csv` and `output.csv`, recomputes the metrics from an output file |
+| `protocol.py` | the JSON lines exchanged with the ESP32 |
+| `gui.py` | `ReplayApp`, the animated replay |
 
 ## The car (`car.py`), shared by simulator and algorithms
 

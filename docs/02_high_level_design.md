@@ -1,20 +1,68 @@
 # 2. High-level design
 
+## Main components
+
+```mermaid
+flowchart LR
+    subgraph IN["Inputs"]
+        B["config/building.json<br/>contract: seed + building"]
+        R["config/run.json<br/>traffic, algorithm, ESP link"]
+    end
+    subgraph PC["PC (Python)"]
+        GEN["Generator<br/>generator.py"]
+        SIM["Simulator<br/>simulator.py + car.py<br/>random boarding times"]
+        ALG["Algorithm<br/>algorithms.py<br/>own model of every car"]
+        GUI["GUI replay<br/>gui.py"]
+        MET["Metrics and chart<br/>cli.py"]
+    end
+    subgraph BOARD["ESP32 (C++)"]
+        FW["Firmware<br/>main.cpp"]
+        DIS["Same algorithm (eta)<br/>lib/allocator"]
+    end
+    B --> GEN
+    R --> GEN
+    IN --> SIM
+    GEN -->|requests.csv| SIM
+    SIM -->|"SimulationConfig, ElevatorState, Request"| ALG
+    ALG -->|Response| SIM
+    SIM --> GUI
+    SIM --> MET
+    SIM -->|output.csv| OUT[("output/")]
+    ALG <-.->|"JSON lines over WiFi or USB<br/>(algorithm = remote)"| FW
+    FW --- DIS
 ```
- config/building.json  ── contract SimulationConfig (seed + building)
- config/run.json       ── our run settings (traffic, algorithm, ESP link)
-          │
-          ▼
- ┌──────────────┐ requests.csv ┌───────────────────────────────┐  SimulationConfig (once)  ┌───────────────────────┐
- │  generator   │─────────────►│          simulator            │──────────────────────────►│      algorithm        │
- │ (Poisson,    │  (contract)  │ event-driven, continuous time │  ElevatorState × K        │ (twin of every car,   │
- │  3 periods)  │              │ real cars: random boarding    │  Request ────────────────►│  mean boarding times) │
- └──────────────┘              │ checks every Response         │◄──────────────── Response │                       │
-                               └───────────────┬───────────────┘                           │ local Python, or the  │
-                                               │ output.csv (contract)                     │ ESP32 over WiFi / USB │
-                                               ▼                                           └───────────────────────┘
-                               metrics, comparison chart, GUI replay
+
+## What happens for one call
+
+```mermaid
+sequenceDiagram
+    participant S as Simulator (PC)
+    participant R as RemoteAlgorithm (PC)
+    participant E as ESP32
+    Note over S,E: Start of the run
+    S->>R: configure(SimulationConfig)
+    Note over S,E: A passenger calls
+    loop every elevator
+        S->>R: on_state(ElevatorState)
+    end
+    S->>R: on_request(Request)
+    opt first call of the run
+        R->>E: RESET, SimulationConfig
+        E-->>R: OK, OK
+    end
+    R->>E: ElevatorState of every elevator, Request
+    E->>E: correct its model of the cars
+    E->>E: compute the cost of each eligible car
+    E-->>R: OK for every state, then Response
+    R->>R: check the Response
+    R-->>S: Response(elevator_id)
+    S->>S: check rule 8, write ASSIGN, give the passenger to the car
+    Note over S: later: PICKUP, then DROPOFF
 ```
+
+With a Python algorithm the calls are the same, without the ESP32 part. If the
+ESP32 does not answer, `RemoteAlgorithm` retries, then its local copy of `eta`
+decides.
 
 The arrows between the simulator and the algorithm carry **only the contract's
 messages**. The algorithm never reads the simulator's memory. So:
